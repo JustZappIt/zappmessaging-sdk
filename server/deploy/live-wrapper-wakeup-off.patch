@@ -1,3 +1,15 @@
+Reference for G1 against zapp-android docs/notifications/deployment/blind-push/
+blind-peer-server.js (main). Apply in /opt/zapp-blind-push only after the O1
+snapshot shows the live wrapper matches; patch and git apply skip this text.
+
+This patch requires vendor/inert-wakeup.js, which nothing vendors yet. Without
+it the wrapper throws at startup and systemd restarts it in a loop: no
+mirroring, no push. Before restarting:
+
+  install -o root -g root -m 0644 server/inert-wakeup.js /opt/zapp-blind-push/vendor/inert-wakeup.js
+  node --check /opt/zapp-blind-push/blind-peer-server.js
+  node -e "require('/opt/zapp-blind-push/vendor/inert-wakeup.js')"
+
 --- a/blind-peer-server.js
 +++ b/blind-peer-server.js
 @@ -11,6 +11,8 @@

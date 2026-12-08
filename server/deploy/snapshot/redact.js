@@ -14,7 +14,7 @@ const REDACTED = 'REDACTED'
 
 // JSON keys (blind-peer.json, gateway.json) whose string values are kept.
 const JSON_KEEP = /^(storage|port|host|.*Host|.*Dir|.*Path|.*Port|pushGatewayKeys|.*PublicKeys?|apnsTopic|title|body|appId|logLevel)$/
-const SECRET_NAME = /(secret|private|passw|token|credential|apikey|api_key|seed|mnemonic|auth(?![-_]default)|session|cookie|signature|hmac|salt)/i
+const SECRET_NAME = /(secret|private|pass|token|credential|api[-_]?key|seed|mnemonic|auth(?![-_]default)|session|cookie|signature|hmac|salt)/i
 
 // ntfy server.yml keys whose values are kept. Everything else is redacted,
 // including web-push-private-key, auth-users, auth-tokens and smtp passwords.
@@ -44,6 +44,29 @@ const CADDY_KEEP = new Set([
   'skip_log', 'log_skip', 'vars', 'abort', 'error', 'templates', 'push', 'request_header', 'tls'
 ])
 const CADDY_SECRET_BLOCKS = new Set(['basic_auth', 'basicauth', 'forward_auth', 'dns', 'acme_dns', 'jwt', 'acme_eab'])
+const CADDY_MATCHERS_KEEP = new Set(['path', 'path_regexp', 'host', 'method', 'remote_ip', 'client_ip', 'protocol'])
+// Header fields whose values are kept; any other field's value (X-Api-Key,
+// a custom auth header, ...) is redacted unless it is only {placeholders}.
+const CADDY_HEADERS_KEEP = new Set([
+  'host', 'x-real-ip', 'x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'x-forwarded-port',
+  'strict-transport-security', 'x-content-type-options', 'x-frame-options', 'x-xss-protection',
+  'referrer-policy', 'content-security-policy', 'permissions-policy', 'cache-control', 'content-type',
+  'access-control-allow-origin', 'access-control-allow-methods', 'access-control-allow-headers',
+  'access-control-expose-headers', 'access-control-max-age', 'server', 'via', 'connection', 'upgrade'
+])
+
+// tokens = [directive, matcher?, field, ...values]
+function redactHeader (tokens) {
+  let i = 1
+  if (tokens[0] !== 'header_up' && tokens[0] !== 'header_down' && /^[@/*]/.test(tokens[i] || '')) i++
+  const field = tokens[i]
+  const values = tokens.slice(i + 1)
+  if (!field || values.length === 0) return tokens.join(' ')
+  const name = field.replace(/^[-+?>]/, '').toLowerCase()
+  const placeholders = values.every(v => /^"?\{[A-Za-z0-9_.>-]+\}"?$/.test(v))
+  if (CADDY_HEADERS_KEEP.has(name) || placeholders) return tokens.join(' ')
+  return tokens.slice(0, i + 1).join(' ') + ' ' + REDACTED
+}
 
 function isPath (value) {
   return typeof value === 'string' && /^\/[A-Za-z0-9._/@+-]*$/.test(value) && !value.includes('..')
@@ -64,8 +87,9 @@ function redactJsonValue (key, value) {
   if (Array.isArray(value)) return value.map(item => redactJsonValue(key, item))
   if (typeof value === 'object') return redactJsonObject(value)
   if (typeof value !== 'string') return REDACTED
-  if (isPath(value)) return value
+  // A secret name wins over a path-shaped value: base64 secrets can start with '/'.
   if (SECRET_NAME.test(key) && !/PublicKeys?$/i.test(key)) return REDACTED
+  if (isPath(value)) return value
   if (JSON_KEEP.test(key)) return /:\/\//.test(value) ? (scrubUrl(value) || REDACTED) : value
   return REDACTED
 }
@@ -101,7 +125,7 @@ function redactYaml (text) {
     const keep = YAML_KEEP.has(key)
     parentKeep = keep
     if (value === '') out.push(indent + key + ':')
-    else if (keep || isPath(value) || (isPlainNumberOrBool(value) && !SECRET_NAME.test(key))) {
+    else if (keep || (!SECRET_NAME.test(key) && (isPath(value) || isPlainNumberOrBool(value)))) {
       const url = /:\/\//.test(value) ? scrubUrl(value) : value
       out.push(indent + key + ': ' + (url === value ? rawValue : '"' + (url || REDACTED) + '"'))
     } else out.push(indent + key + ': ' + REDACTED)
@@ -109,14 +133,19 @@ function redactYaml (text) {
   return out.join('\n') + '\n'
 }
 
+// systemd joins a line ending in a backslash with the next one.
+function joinContinuations (text) {
+  return text.replace(/\\\r?\n/g, ' ')
+}
+
 function redactSystemd (text) {
   const out = []
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of joinContinuations(text).split(/\r?\n/)) {
     const line = raw.trim()
     if (line === '' || line.startsWith('#') || line.startsWith(';')) continue
     const kv = /^([A-Za-z]+)=(.*)$/.exec(line)
     if (!kv) {
-      out.push(line)
+      out.push(/^\[[A-Za-z0-9 _.-]+\]$/.test(line) ? line : REDACTED)
       continue
     }
     const [, name, value] = kv
@@ -138,12 +167,17 @@ function redactSystemd (text) {
   return out.join('\n') + '\n'
 }
 
-// Flags whose names suggest a secret lose their value; everything else stays.
+// Flags whose names suggest a secret lose their value, and so does every
+// NAME=value environment assignment (`env NAME=value cmd`) not on ENV_KEEP;
+// everything else stays.
 function redactCommandLine (value) {
   const parts = value.split(/\s+/)
   for (let i = 0; i < parts.length; i++) {
-    const flag = /^(--?[A-Za-z0-9-]+)=(.*)$/.exec(parts[i])
+    const bare = parts[i].replace(/^(['"])(.*)\1$/, '$2')
+    const flag = /^(--?[A-Za-z0-9-]+)=(.*)$/.exec(bare)
+    const env = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(bare)
     if (flag && SECRET_NAME.test(flag[1])) parts[i] = flag[1] + '=' + REDACTED
+    else if (env && !ENV_KEEP.test(env[1])) parts[i] = env[1] + '=' + REDACTED
     else if (/^--?[A-Za-z0-9-]+$/.test(parts[i]) && SECRET_NAME.test(parts[i]) && i + 1 < parts.length) {
       parts[i + 1] = REDACTED
       i++
@@ -171,13 +205,16 @@ function redactCaddyfile (text) {
     const head = tokens[0] || ''
     let kept
     if (head.startsWith('@')) {
-      kept = SECRET_NAME.test(body) ? head + ' ' + REDACTED : body // a named matcher
+      // a named matcher: routing matchers stay, header matchers follow the
+      // header rule, anything else (query, expression, ...) loses its arguments
+      if (tokens[1] === 'header') kept = head + ' ' + redactHeader(tokens.slice(1))
+      else kept = CADDY_MATCHERS_KEEP.has(tokens[1]) && !SECRET_NAME.test(body) ? body : head + (tokens.length > 1 ? ' ' + tokens[1] + ' ' + REDACTED : '')
     } else if (stack.length === 0) {
       kept = body // a site address or the global options block
     } else if (stack.some(name => CADDY_SECRET_BLOCKS.has(name)) || CADDY_SECRET_BLOCKS.has(head)) {
       kept = tokens.length > 1 ? head + ' ' + REDACTED : head
     } else if (head === 'header' || head === 'header_up' || head === 'header_down' || head === 'request_header') {
-      kept = tokens.length > 2 && SECRET_NAME.test(tokens[1] + tokens[2]) ? tokens.slice(0, 2).join(' ') + ' ' + REDACTED : body
+      kept = redactHeader(tokens)
     } else if (head === 'tls') {
       kept = tokens.length > 1 && tokens[1] !== 'internal' ? 'tls ' + REDACTED : body
     } else if (CADDY_KEEP.has(head) || CADDY_KEEP.has(stack[stack.length - 1])) {
@@ -209,4 +246,4 @@ function redact (kind, text) {
   return fn(text)
 }
 
-module.exports = { redact, REDACTED, kinds: Object.keys(REDACTORS) }
+module.exports = { redact, redactCommandLine, joinContinuations, REDACTED, kinds: Object.keys(REDACTORS) }

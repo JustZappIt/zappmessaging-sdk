@@ -34,7 +34,7 @@ const path = require('path')
 const crypto = require('crypto')
 const { spawnSync } = require('child_process')
 const { redact } = require('./redact')
-const { scan, walk } = require('./secret-scan')
+const { scan, scanFile, walk } = require('./secret-scan')
 
 const REPO = path.resolve(__dirname, '../../..')
 const EXPECTED_FILE = path.join(__dirname, 'expected-upstream.json')
@@ -138,6 +138,11 @@ function verify (snapshotDir, { androidRepo = null, androidRef = null, requireGi
   const report = { secrets: null, files: [], extra: [], modules: [], wakeup: [], triggers: [], refused: manifest.refused, uncovered: manifest.uncovered }
 
   report.secrets = scan(redactedDir, { requireGitleaks })
+  const manifestFindings = scanFile(path.join(snapshotDir, 'manifest.json'), 'manifest.json')
+  if (manifestFindings.length) {
+    report.secrets.findings.push(...manifestFindings)
+    report.secrets.clean = false
+  }
 
   const present = new Set(walk(redactedDir).map(f => '/' + f.split(path.sep).join('/')))
   const read = live => fs.readFileSync(path.join(redactedDir, live), 'utf8')

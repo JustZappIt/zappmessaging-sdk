@@ -31,8 +31,8 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
-const { redact, kinds } = require('./redact')
-const { scan, refuseToCopy } = require('./secret-scan')
+const { redact, redactCommandLine, joinContinuations, kinds } = require('./redact')
+const { scan, scanFile, refuseToCopy } = require('./secret-scan')
 const archive = require('./archive')
 
 // Never read, whatever the allowlist says. Globs over the host's absolute paths.
@@ -117,9 +117,11 @@ function sha256 (data) {
 }
 
 function readUnit (root, logical) {
-  const text = fs.readFileSync(path.join(root, logical), 'utf8')
-  const get = name => (text.match(new RegExp('^' + name + '=(.*)$', 'gm')) || []).map(l => l.slice(name.length + 1).trim())
-  const workingDirectory = get('WorkingDirectory')[0] || null
+  const text = joinContinuations(fs.readFileSync(path.join(root, logical), 'utf8'))
+  const get = name => (text.match(new RegExp('^\\s*' + name + '=(.*)$', 'gm')) || []).map(l => l.trim().slice(name.length + 1).trim())
+  // systemd's '-' prefix means "ignore if missing"; '~' and relative paths are not walked.
+  const dir = (get('WorkingDirectory')[0] || '').replace(/^-/, '')
+  const workingDirectory = path.posix.isAbsolute(dir) && !dir.split('/').includes('..') ? dir : null
   const execStart = get('ExecStart')
   const scripts = []
   for (const line of execStart) {
@@ -128,7 +130,9 @@ function readUnit (root, logical) {
       scripts.push(token.startsWith('/') ? token : workingDirectory ? path.posix.join(workingDirectory, token) : token)
     }
   }
-  return { path: logical, workingDirectory, execStart, scripts }
+  // The command lines go into manifest.json and onto the console: redact them
+  // like a unit template, since they can carry a token as an argument.
+  return { path: logical, workingDirectory, execStart: execStart.map(redactCommandLine), scripts }
 }
 
 /**
@@ -239,6 +243,12 @@ function collect ({ root, out, allowlist, passphrase, full = true, allowUncovere
   writeFile(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
   fs.mkdirSync(path.join(out, 'redacted'), { recursive: true, mode: 0o700 })
   const result = scan(path.join(out, 'redacted'), { requireGitleaks })
+  // manifest.json leaves the host with redacted/, so it is scanned too.
+  const manifestFindings = scanFile(path.join(out, 'manifest.json'), 'manifest.json')
+  if (manifestFindings.length) {
+    result.findings.push(...manifestFindings)
+    result.clean = false
+  }
   writeFile(path.join(out, 'scan.json'), JSON.stringify(result, null, 2) + '\n')
 
   const status = !result.clean ? 2 : (found.uncovered.length && !allowUncovered ? 3 : 0)

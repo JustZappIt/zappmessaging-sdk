@@ -52,15 +52,24 @@ function walk (dir, base = dir, files = []) {
  */
 function builtinScan (dir) {
   const findings = []
-  for (const file of walk(dir)) {
-    const rules = CODE.test(file) ? RULES : RULES.concat(TEMPLATE_RULES)
-    const lines = fs.readFileSync(path.join(dir, file), 'utf8').split('\n')
-    lines.forEach((text, index) => {
-      for (const [rule, pattern] of rules) {
-        if (pattern.test(text)) findings.push({ file, line: index + 1, rule })
-      }
-    })
-  }
+  for (const file of walk(dir)) findings.push(...scanFile(path.join(dir, file), file))
+  return findings
+}
+
+/**
+ * The built-in rules over one file (manifest.json is scanned this way).
+ * @param {string} full path to read
+ * @param {string} file name to report, and to pick the rule set by
+ * @returns {Array<{ file: string, line: number, rule: string }>}
+ */
+function scanFile (full, file) {
+  const findings = []
+  const rules = CODE.test(file) ? RULES : RULES.concat(TEMPLATE_RULES)
+  fs.readFileSync(full, 'utf8').split('\n').forEach((text, index) => {
+    for (const [rule, pattern] of rules) {
+      if (pattern.test(text)) findings.push({ file, line: index + 1, rule })
+    }
+  })
   return findings
 }
 
@@ -108,4 +117,4 @@ function refuseToCopy (text) {
   return null
 }
 
-module.exports = { scan, builtinScan, gitleaksScan, refuseToCopy, walk }
+module.exports = { scan, scanFile, builtinScan, gitleaksScan, refuseToCopy, walk }

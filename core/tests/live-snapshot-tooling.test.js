@@ -132,6 +132,10 @@ test('redacted/ keeps code and structure, and no secret survives', async t => {
   const redactedDir = path.join(out, 'redacted')
   const all = everything(redactedDir)
   for (const [name, value] of Object.entries(SECRETS)) assert.ok(!all.includes(value), name + ' leaked')
+  // manifest.json leaves the host too; the doorbell unit's --auth-token must not ride along in it.
+  const manifestText = fs.readFileSync(path.join(out, 'manifest.json'), 'utf8')
+  for (const [name, value] of Object.entries(SECRETS)) assert.ok(!manifestText.includes(value), name + ' leaked into manifest.json')
+  assert.ok(manifest.units.some(u => u.execStart.some(l => /--auth-token REDACTED/.test(l))))
   assert.ok(!fs.existsSync(path.join(redactedDir, 'etc/zapp-blind-push/firebase-service-account.json')))
   assert.ok(!fs.existsSync(path.join(redactedDir, 'var')))
   assert.ok(!fs.existsSync(path.join(redactedDir, 'opt/zapp-blind-push/node_modules')))
@@ -234,4 +238,23 @@ test('redaction is a keep-list: unknown settings are redacted', () => {
   assert.match(redact('yaml', 'brand-new-option: value\n'), /brand-new-option: REDACTED/)
   assert.match(redact('caddyfile', 'site {\n  mystery_directive secret-ish\n}\n'), /mystery_directive REDACTED/)
   assert.match(redact('systemd', 'ExecStart=/bin/x --password hunter22 --port 1\n'), /--password REDACTED --port 1/)
+})
+
+test('redaction closes the shapes the M1 review found', () => {
+  const v = 'q7Zk2mWq9vLp'
+  const unit = redact('systemd', '[Service]\nExecStart=/usr/bin/env NTFY_PASS=' + v + ' NODE_ENV=production /usr/bin/node /opt/x.js \\\n  --api-key=' + v + 'a \\\n  --token ' + v + 'b\n')
+  assert.ok(!unit.includes(v), unit)
+  assert.match(unit, /^\[Service\]$/m)
+  assert.match(unit, /NTFY_PASS=REDACTED NODE_ENV=production \/usr\/bin\/node \/opt\/x\.js/)
+  const caddy = redact('caddyfile', [
+    'site {', '  reverse_proxy 127.0.0.1:1 {', '    header_up X-Api-Key ' + v, '    header_up Host {upstream_hostport}', '  }',
+    '  @k header X-Api-Key ' + v, '  @q query key=' + v, '  @p path /zapp/*', '  header /x X-Custom ' + v, '}', ''
+  ].join('\n'))
+  assert.ok(!caddy.includes(v), caddy)
+  assert.match(caddy, /header_up Host \{upstream_hostport\}/)
+  assert.match(caddy, /header_up X-Api-Key REDACTED/)
+  assert.match(caddy, /@p path \/zapp\/\*/)
+  assert.equal(JSON.parse(redact('json', '{"privateKey":"/ab+' + v + '","certPath":"/etc/c.json"}')).privateKey, 'REDACTED')
+  assert.equal(JSON.parse(redact('json', '{"certPath":"/etc/c.json"}')).certPath, '/etc/c.json')
+  assert.match(redact('yaml', 'smtp-sender-pass: /' + v + '\nauth-file: /var/lib/ntfy/user.db\n'), /smtp-sender-pass: REDACTED\nauth-file: \/var\/lib\/ntfy\/user\.db/)
 })

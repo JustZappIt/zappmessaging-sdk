@@ -14,7 +14,9 @@ const zlib = require('zlib')
 const crypto = require('crypto')
 
 const MAGIC = Buffer.from('ZSNAP1')
-const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }
+// OWASP's scrypt floor (N=2^17, r=8, p=1): the archive holds the VAPID key and
+// ntfy credentials behind a human passphrase. Needs 128 MiB for about a second.
+const SCRYPT = { N: 1 << 17, r: 8, p: 1, maxmem: 256 * 1024 * 1024 }
 const MIN_PASSPHRASE = 12
 
 function key (passphrase, salt) {
