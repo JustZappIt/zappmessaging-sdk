@@ -1,0 +1,23 @@
+--- a/blind-peer-server.js
++++ b/blind-peer-server.js
+@@ -11,6 +11,8 @@
+ const { attachBlindRelay } = require('./vendor/blind-relay')
+ const { attachInviteMailbox } = require('./vendor/invite-mailbox')
+ const { attachMediaRetention } = require('./vendor/media-retention')
++// Wakeup is switched off at construction: see vendor/inert-wakeup.js.
++const { inertWakeup, assertWakeupOff } = require('./vendor/inert-wakeup')
+ 
+ const configPath = path.resolve(process.argv[2] || '/etc/zapp-blind-push/blind-peer.json')
+ const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+@@ -28,8 +30,10 @@
+   port: positiveInteger(config.port, 49737),
+   maxBytes: positiveInteger(config.maxBytes, 10_000_000_000),
+   trustedPubKeys: [],
+-  pushGatewayKeys: config.pushGatewayKeys.map(Id.decode)
++  pushGatewayKeys: config.pushGatewayKeys.map(Id.decode),
++  wakeup: inertWakeup()
+ })
++assertWakeupOff(blindPeer)
+ 
+ // blind-peer 3.12.2 has no notification rate option. The exact package is
+ // pinned above, so this bounded wrapper can rate-limit the existing upstream

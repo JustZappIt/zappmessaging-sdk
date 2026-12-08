@@ -1,0 +1,129 @@
+{
+  "sdkRef": "58f3cc72792d5efe663ebb4fd397f845dfcec2ac",
+  "androidRef": "8a3c517a6e8c0791c8cafa4b49bd94136a0965ed",
+  "blindPeer": "3.12.2",
+  "files": [
+    {
+      "live": "/opt/zapp-blind-push/blind-peer-server.js",
+      "repo": "android",
+      "path": "docs/notifications/deployment/blind-push/blind-peer-server.js",
+      "sha256": "b1773d7013e57e8fef3c5f490294fb52d97f8978b502a80ed5c93e55080e5194"
+    },
+    {
+      "live": "/opt/zapp-blind-push/vendor/blind-relay.js",
+      "repo": "sdk",
+      "path": "server/blind-relay.js",
+      "vendored": true,
+      "sha256": "7ed4ea866acf75eea76948f617981e5060bc83da878372c150dbae00ed241ce1"
+    },
+    {
+      "live": "/opt/zapp-blind-push/vendor/invite-mailbox.js",
+      "repo": "sdk",
+      "path": "server/invite-mailbox.js",
+      "vendored": true,
+      "sha256": "2b7cd07c7c30175abe5d3125487da00396f9eaeb2ba222af57e95475f5e4952b"
+    },
+    {
+      "live": "/opt/zapp-blind-push/vendor/media-retention.js",
+      "repo": "sdk",
+      "path": "server/media-retention.js",
+      "vendored": true,
+      "sha256": "05bd29342ded4948884f6bd79f707ed346fe17abf45814f3f4b2db674c15ba89"
+    },
+    {
+      "live": "/opt/zapp-blind-push/package.json",
+      "repo": "android",
+      "path": "docs/notifications/deployment/blind-push/package.json",
+      "sha256": "a97af0b0d34f8cad7b3940fa2125d68afbdd9e3b732bcbb66213a34ceb79ca21"
+    },
+    {
+      "live": "/opt/zapp-blind-push/package-lock.json",
+      "repo": "android",
+      "path": "docs/notifications/deployment/blind-push/package-lock.json",
+      "sha256": "97e6b3221c81443152a05b877ff3bb22b5b5a7a8fb204b093cebf80381f8f0b6"
+    },
+    {
+      "live": "/etc/systemd/system/zapp-blind-peer.service",
+      "repo": "android",
+      "path": "docs/notifications/deployment/blind-push/zapp-blind-peer.service",
+      "kind": "systemd",
+      "sha256": "695507e4e6adc9ceaf6ee9caddfe904aecbe055fb159dc45614ae45e3b75a508"
+    },
+    {
+      "live": "/etc/systemd/system/zapp-blind-push-gateway.service",
+      "repo": "android",
+      "path": "docs/notifications/deployment/blind-push/zapp-blind-push-gateway.service",
+      "kind": "systemd",
+      "sha256": "56f3de0a362f411fc3cb9d7d235e5f7e2bb0604ea300ba081d63e40f4e164ac7"
+    },
+    {
+      "live": "/etc/zapp-blind-push/blind-peer.json",
+      "repo": "android",
+      "path": "docs/notifications/deployment/blind-push/blind-peer.json.example",
+      "kind": "json",
+      "sha256": "bbfe6a56aa6764287e00123994814f52798d2a8a8ea451289790932473b5ab6c"
+    },
+    {
+      "live": "/etc/zapp-blind-push/gateway.json",
+      "repo": "android",
+      "path": "docs/notifications/deployment/blind-push/gateway.json.example",
+      "kind": "json",
+      "sha256": "78c8499ab6e4ab25805691ff440332bf174c7af0a62a5137720fbcb051d92906"
+    },
+    {
+      "live": "/opt/blind-peer/server/blind-peer-relay.js",
+      "repo": "sdk",
+      "path": "server/blind-peer-relay.js",
+      "sha256": "a3992ad46d39fd9874346095b49d6d62443e31fe7dac3d3d3ecd9614c7c4754a"
+    },
+    {
+      "live": "/opt/blind-peer/server/blind-relay.js",
+      "repo": "sdk",
+      "path": "server/blind-relay.js",
+      "sha256": "7ed4ea866acf75eea76948f617981e5060bc83da878372c150dbae00ed241ce1"
+    },
+    {
+      "live": "/opt/blind-peer/server/invite-mailbox.js",
+      "repo": "sdk",
+      "path": "server/invite-mailbox.js",
+      "sha256": "2b7cd07c7c30175abe5d3125487da00396f9eaeb2ba222af57e95475f5e4952b"
+    },
+    {
+      "live": "/opt/blind-peer/server/media-retention.js",
+      "repo": "sdk",
+      "path": "server/media-retention.js",
+      "sha256": "05bd29342ded4948884f6bd79f707ed346fe17abf45814f3f4b2db674c15ba89"
+    },
+    {
+      "live": "/opt/blind-peer/server/package.json",
+      "repo": "sdk",
+      "path": "server/package.json",
+      "sha256": "dc79b6f88dd982d1184d657729bd93f46ca7ee4deb295c9a00b4892c9e9bc87e"
+    },
+    {
+      "live": "/etc/systemd/system/blind-peer.service",
+      "repo": "sdk",
+      "path": "scripts/blind-peer.service",
+      "kind": "systemd",
+      "sha256": "b7a3eeda3e5da00708a506e014cb62e3f301a3cde9f685f9fff245d3687dd05e"
+    }
+  ],
+  "modules": [
+    {
+      "file": "node_modules/blind-peer/index.js",
+      "sha256": "fc6f2fd74f7f9d4ce3e55bc760c71ce3fde4d8fbae7152a23a27d493ce9b7f5a"
+    },
+    {
+      "file": "node_modules/blind-peer/lib/db.js",
+      "sha256": "77c5b1ccf67be741ac3113cf78bc2f3ce85a3c311ad2622c4c7452693f30f3db"
+    },
+    {
+      "file": "node_modules/blind-peer/lib/top-k.js",
+      "sha256": "3576765a87c424dfa414904d36d1c9d06758cd4a7868e0d98e4460b5afedd238"
+    },
+    {
+      "file": "node_modules/blind-peer/package.json",
+      "sha256": "58b1e4c013f71834720f047fc1bc802446c6906fdf76474fe5e5016e178c1e99"
+    }
+  ]
+}
