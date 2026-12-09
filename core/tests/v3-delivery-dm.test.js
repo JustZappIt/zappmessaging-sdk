@@ -178,3 +178,24 @@ test('a core rotation with everyone online: the old core never reaches the blind
   assert.deepEqual(h.blind.log.holds, [])
   assert.deepEqual(a.messenger.sending(), [])
 })
+
+test('Sent when the hold starts past block 0: the blind peer stores only from start', async (t) => {
+  const h = await createHarness({ blindPeer: true })
+  t.after(() => h.teardown())
+  const { a, b, conv } = await dmPair(h)
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  const bIn = inbox(b.messenger)
+  const first = await a.messenger.send(conv, { text: 'one' })
+  await until(() => bIn.length === 1, { what: 'first message' })
+  await until(() => a.messenger.deliveryState(first.coreKey, first.seq) === 'delivered', { what: 'Delivered' })
+
+  await b.stop()
+  a.messenger.view(conv).now = () => Date.now() + 31 * 1000 // B is absent now
+  const sent = await a.messenger.send(conv, { text: 'two' })
+  await until(() => h.blind.log.holds.some(x => x.core === sent.coreKey), { what: 'hold' })
+  assert.equal(h.blind.log.holds.find(x => x.core === sent.coreKey).start, 1, 'B already holds block 0')
+  // remoteContiguousLength stays 0 here, since block 0 is never stored.
+  await until(() => a.messenger.deliveryState(sent.coreKey, sent.seq) === 'sent', { what: 'Sent' })
+  assert.equal(await h.blind.storedBlocks(sent.coreKey), 1)
+  assert.deepEqual(a.messenger.sending(), [])
+})

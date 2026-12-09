@@ -275,9 +275,13 @@ class Delivery {
     // States. A removed member that must still get its removal record isn't
     // counted for Delivered: its claims are no longer read.
     let delivered = rec.length
-    for (const r of recipients.filter(r => !rec.sticky.includes(r))) delivered = Math.min(delivered, has(r, rec.need[r]) ? rec.length : (rec.known[r] || 0))
+    let floor = rec.length // every recipient holds the blocks below this
+    for (const r of recipients.filter(r => !rec.sticky.includes(r))) {
+      delivered = Math.min(delivered, has(r, rec.need[r]) ? rec.length : (rec.known[r] || 0))
+      floor = Math.min(floor, rec.known[r] || 0)
+    }
     const entry = (rec.registered || rec.dirty) ? await this._entry(rec) : this.m.sync.entry(rec.core)
-    const held = this.client && entry ? Math.min(this.client.heldLength(entry.core), rec.length) : 0
+    const held = this.client && entry ? Math.min(this.client.heldLength(entry.core, floor), rec.length) : 0
     const sent = Math.max(delivered, held)
     const changed = delivered > rec.delivered || sent > rec.sent
     rec.delivered = Math.max(rec.delivered, delivered)
@@ -366,6 +370,7 @@ class Delivery {
     }
     if (slot.cores.has(rec.core)) return
     slot.cores.add(rec.core)
+    this.client.watch(entry.core)
     entry.core.replicate(slot.link.stream)
     try {
       await slot.link.addCore(entry.core.key)

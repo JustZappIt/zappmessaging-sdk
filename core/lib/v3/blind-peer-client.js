@@ -39,6 +39,7 @@ class BlindPeerClient {
     this._post = post
     this._connect = connect
     this._stamp = stamp
+    this._uploads = new WeakMap() // core -> Set of block indexes uploaded to the blind peer
   }
 
   async hold (body) {
@@ -63,14 +64,30 @@ class BlindPeerClient {
     return null
   }
 
+  /** Count the blocks of `core` we upload to the blind peer (see heldLength). */
+  watch (core) {
+    if (this._uploads.has(core)) return
+    const sent = new Set()
+    this._uploads.set(core, sent)
+    core.on('upload', (index, byteLength, peer) => {
+      if (peer && peer.remotePublicKey && b4a.equals(peer.remotePublicKey, this.publicKey)) sent.add(index)
+    })
+  }
+
   /**
-   * How many blocks of `core` the blind peer holds contiguously from 0, as its
-   * replication peer reports it (hypercore's remoteContiguousLength). This is
-   * what turns "Sending…" into "Sent" (plan b2 point 3).
+   * Up to which block the blind peer has `core` without a gap from `from`.
+   * This is what turns "Sending…" into "Sent" (plan b2 point 3). Its
+   * replication peer's remoteContiguousLength counts from block 0, but the
+   * blind peer stores a core only from the hold's `start`, and hypercore
+   * doesn't announce such sparse blocks back to the uploader. So past that,
+   * the blocks we uploaded to it count (`watch`).
    */
-  heldLength (core) {
+  heldLength (core, from = 0) {
     const peer = this.peerOf(core)
-    return peer ? peer.remoteContiguousLength : 0
+    const sent = this._uploads.get(core)
+    let end = Math.max(from, peer ? peer.remoteContiguousLength : 0)
+    while (sent && sent.has(end)) end++
+    return end
   }
 
   /** True when an error from `post` means the server refused (don't retry). */
