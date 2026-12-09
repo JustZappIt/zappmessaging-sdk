@@ -301,3 +301,31 @@ test('the owner\'s message sent while a removal is under way goes out under the 
   await until(() => aIn.some(x => x.body.text === 'm is gone now'), { what: 'a gets it' })
   assert.ok(!mIn.some(x => x.body.text === 'm is gone now'), 'm never reads it')
 })
+
+test('a re-key the mailbox accepted is not deposited again while the member is away', async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  const owner = await h.createPeer()
+  const a = await h.createPeer()
+  const m = await h.createPeer()
+  const conv = await formGroup(owner, [a, m])
+  const aKv = a.kv
+  await a.stop()
+
+  await owner.messenger.removeFromGroup(conv, m.hex)
+  const toA = () => h.server.deposits.filter(d => d.to === tagOf(a)).length
+  const before = toA()
+  // Several resend periods (compressed), then an owner restart.
+  await new Promise(resolve => setTimeout(resolve, 6000))
+  const ownerKv = owner.kv
+  await owner.stop()
+  const owner2 = await h.createPeer({ dir: owner.dir, identity: owner.identity, kv: ownerKv })
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  assert.ok(owner2.messenger.conversation(conv).rekeyWaiting[a.hex], 'still waiting for a')
+  assert.equal(toA(), before, 'one copy waits in a\'s mailbox')
+
+  // a comes back: the single copy is enough.
+  const a2 = await h.createPeer({ dir: a.dir, identity: a.identity, kv: aKv })
+  await a2.messenger.drainMailbox()
+  assert.equal(epochOf(a2, conv), 1)
+})

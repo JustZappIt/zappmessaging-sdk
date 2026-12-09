@@ -26,9 +26,10 @@
  *     and stays "waiting" until its core of the new epoch reaches the owner
  *     (its `group-join` reply, or its `cores` frame on the new topic). The
  *     owner then writes `group_member_added` with that core, so members who
- *     were offline learn it from the owner's core. Waiting members get the
- *     invite again at 1 min, doubling to 30 min, up to MAX_RESENDS times, and
- *     once more at each start.
+ *     were offline learn it from the owner's core. A deposit that fails is
+ *     tried again at 1 min, doubling to 30 min, up to MAX_RESENDS times, and
+ *     once more at each start. One the mailbox took is deposited again only
+ *     after 25 days, before the mailbox's 30-day sweep drops it.
  *
  * Member, on `group-rekey` from the owner:
  *  - an older or equal epoch is ignored, except that a repeat of the current
@@ -58,6 +59,7 @@ const REMOVAL_GRACE_MS = 5000
 const RESEND_MIN_MS = 60 * 1000
 const RESEND_MAX_MS = 30 * 60 * 1000
 const MAX_RESENDS = 12
+const REDEPOSIT_MS = 25 * 24 * 60 * 60 * 1000
 
 function randomGroupId () {
   const id = b4a.alloc(32)
@@ -217,15 +219,28 @@ class GroupAdmin {
         changed = true
         continue
       }
-      if (!force && (w.due > now || w.sent >= this.maxResends)) continue
+      const due = w.due <= now && w.sent < this.maxResends
+      if (!due && !(force && !w.deposited)) continue
+      let deposited = false
       try {
-        await m._deposit(member, this._rekeyPayload(state, member))
+        deposited = (await m._deposit(member, this._rekeyPayload(state, member))) !== false
       } catch (err) {
         m.emit('warning', err)
       }
-      w.sent++
-      w.delay = Math.min(Math.max(w.delay * 2, this.resendMinMs), this.resendMaxMs)
-      w.due = now + w.delay
+      if (deposited) {
+        // The mailbox keeps it (30 days) until the member drains it. Copies
+        // would only pile up there: a 100-member group's re-key is ~70 KB
+        // sealed, against a 256 KB per-recipient limit that every other
+        // sender to this member shares. Deposit again only before it expires.
+        w.deposited = true
+        w.sent = 0
+        w.delay = 0
+        w.due = now + REDEPOSIT_MS
+      } else {
+        w.sent++
+        w.delay = Math.min(Math.max(w.delay * 2, this.resendMinMs), this.resendMaxMs)
+        w.due = now + w.delay
+      }
       changed = true
     }
     if (changed) await m._save(state)
