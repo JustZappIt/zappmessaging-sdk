@@ -157,6 +157,9 @@ class Messenger extends EventEmitter {
   async send (conversationId, body) {
     const state = this._state(conversationId)
     if (state.removed) throw new Error('v3: removed from ' + conversationId)
+    // Owner: a removal in progress still writes under the old secret, which
+    // the removed member reads. Finish it first, so this goes to the new one.
+    if (state.removal) await this.groups.settle(state)
     const id = newMessageId()
     const result = await this._appendTracked(state, { v: 3, t: RECORD.MESSAGE, id, ts: this.now(), body })
     return { id, coreKey: result.coreKey, seq: result.seq }

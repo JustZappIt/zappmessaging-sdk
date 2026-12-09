@@ -278,3 +278,26 @@ test('an invitee who hadn\'t joined yet when a member was removed ends up on the
   await a.messenger.send(conv, { text: 'hi c' })
   await until(() => cIn.some(x => x.body.text === 'hi c'), { what: 'c gets new-epoch messages' })
 })
+
+test('the owner\'s message sent while a removal is under way goes out under the new secret only', async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  const owner = await h.createPeer()
+  const a = await h.createPeer()
+  const m = await h.createPeer()
+  const conv = await formGroup(owner, [a, m])
+  const mIn = inbox(m.messenger)
+
+  // The removal record is written, and the old session lingers for the
+  // grace while it replicates to m. The owner sends right then.
+  const removing = owner.messenger.removeFromGroup(conv, m.hex)
+  await until(() => owner.messenger.conversation(conv).removal?.recorded, { what: 'removal recorded' })
+  const sent = await owner.messenger.send(conv, { text: 'm is gone now' })
+  await removing
+  assert.equal(owner.messenger.conversation(conv).coreEpoch(sent.coreKey), 1, 'written to the new epoch\'s core')
+
+  await a.messenger.drainMailbox()
+  const aIn = inbox(a.messenger)
+  await until(() => aIn.some(x => x.body.text === 'm is gone now'), { what: 'a gets it' })
+  assert.ok(!mIn.some(x => x.body.text === 'm is gone now'), 'm never reads it')
+})

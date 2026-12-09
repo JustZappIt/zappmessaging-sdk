@@ -150,6 +150,13 @@ class GroupAdmin {
     })
   }
 
+  /** Owner: finish a removal in progress, waiting for one already running. */
+  settle (state) {
+    return this._serial(state.id, async () => {
+      if (state.removal && state.isOwner()) await this._finishRemoval(state, { grace: false })
+    })
+  }
+
   async _finishRemoval (state, { grace }) {
     const m = this.m
     const r = state.removal
