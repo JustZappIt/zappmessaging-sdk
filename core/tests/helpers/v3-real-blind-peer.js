@@ -70,7 +70,7 @@ async function startRealBlindPeer (t, opts = {}) {
       body: typeof body === 'string' ? body : JSON.stringify(body)
     })
     const json = await response.json().catch(() => null)
-    requests.push({ route, status: response.status, body: json })
+    requests.push({ route, status: response.status, request: typeof body === 'string' ? null : body, body: json })
     if (!response.ok) {
       const err = new Error((json && json.error) || 'HTTP ' + response.status)
       err.status = response.status
