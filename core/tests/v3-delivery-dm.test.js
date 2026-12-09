@@ -160,3 +160,21 @@ test('a recipient that leaves right after a message is registered once its last 
   view.now = () => Date.now() + 31 * 1000
   await until(() => h.blind.log.holds.some(x => x.core === sent.coreKey && x.tokens.length === 1), { what: 'B registered' })
 })
+
+test('a core rotation with everyone online: the old core never reaches the blind peer, and its record ends', async (t) => {
+  const h = await createHarness({ blindPeer: true })
+  t.after(() => h.teardown())
+  const { a, b, conv } = await dmPair(h)
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  const bIn = inbox(b.messenger)
+  const sent = await a.messenger.send(conv, { text: 'before the rotation' })
+  await until(() => bIn.length === 1, { what: 'message' })
+
+  // The old core ends with a next-core record, appended once it is no longer
+  // current, so no claim speaks of it any more.
+  await a.messenger.rotateCore(conv)
+  await until(() => a.messenger.deliveryState(sent.coreKey, sent.seq + 1) === 'delivered', { what: 'next-core Delivered', timeout: 10000 })
+  await new Promise(resolve => setTimeout(resolve, 2500))
+  assert.deepEqual(h.blind.log.holds, [])
+  assert.deepEqual(a.messenger.sending(), [])
+})

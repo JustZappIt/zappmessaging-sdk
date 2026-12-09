@@ -221,6 +221,22 @@ class Delivery {
         const held = view.heldBy(r, this.self)
         if (held > (rec.known[r] || 0)) rec.known[r] = held
       }
+    } else if (view) {
+      // An earlier core of ours (a rotation or a re-key). Claims only speak of
+      // current cores, so read a connected recipient's replication of this
+      // core directly. One we aren't connected to counts as done with it once
+      // its own fresh claim lists our successor (same roster): it can only
+      // have learned that from this core's next-core record, or, after a
+      // re-key, from the owner. Without this every earlier core went to the
+      // blind peer with every recipient's token, and its record never ended.
+      const entry = this.m.sync.entry(rec.core)
+      const peers = this.m.sessions.get(rec.conv)?.peers
+      for (const r of recipients) {
+        const conn = peers?.get(r)?.conn
+        const link = conn && entry ? (entry.core.peers || []).find(p => p.stream === conn) : null
+        const held = link ? link.remoteContiguousLength : (view.heldBy(r, this.self) >= 0 ? rec.need[r] : 0)
+        if (held > (rec.known[r] || 0)) rec.known[r] = held
+      }
     }
     const has = (r, length) => (rec.known[r] || 0) >= length
 
