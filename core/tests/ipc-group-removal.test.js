@@ -382,6 +382,38 @@ test('the receiver drops rows for a removed group, accepts earlier topics, and r
   assert.ok(!stored.includes('after-removal'))
 })
 
+test('membership changes from before a new secret are not replayed over later ones', async () => {
+  const G1 = 'b1'.repeat(32)
+  // Ana caught up after Cal was removed and then let back in: the rekey's
+  // list and the add on the new core both have Cal.
+  const conv = { id: 'g1', type: 'group', groupId: G1, pastGroupIds: [{ groupId: G0, epoch: 0 }], creatorKey: OWNER, participantIds: [OWNER, BEN, CAL] }
+  const applied = []
+  const chatStore = {
+    conversations: new Map([['g1', conv]]),
+    async getConversation (id) { return this.conversations.get(id) || null },
+    hasLeftConversation () { return false },
+    isPeerAuthorized (id, peer) { return conv.participantIds.includes(peer) },
+    hasAppliedControl () { return false },
+    markControlApplied () {}
+  }
+  const receive = createPeerReceiver(() => ({
+    chatStore,
+    identity: { publicKeyHex: ANA },
+    ipcHandler: { handlePeerControl: async (record) => applied.push([record.type, record.removedKey || record.newMemberKey]) },
+    processReceipt: async () => {},
+    onMessage: () => {}
+  }))
+  const control = (type, groupId, fields) => ({ id: type + groupId.slice(0, 2), type, groupTopicHex: topic(groupId), ...fields })
+  // The owner's retiring core, read late.
+  await receive('g1', OWNER, control('group_member_removed', G0, { removedKey: CAL }), { replicated: true })
+  await receive('g1', OWNER, control('group_member_added', G0, { newMemberKey: BEN, updatedParticipants: [OWNER, BEN, CAL] }), { replicated: true })
+  assert.deepStrictEqual(applied, [])
+  // The same controls under the current secret still apply.
+  await receive('g1', OWNER, control('group_member_removed', G1, { removedKey: CAL }), { replicated: true })
+  await receive('g1', OWNER, control('group_renamed', G0, { newName: 'Old' }), { replicated: true })
+  assert.deepStrictEqual(applied, [['group_member_removed', CAL], ['group_renamed', undefined]])
+})
+
 test('new record fields are validated', () => {
   const base = { type: 'group_invite', groupId: 'b1'.repeat(32), creatorKey: OWNER, senderKey: OWNER, participants: [OWNER, ANA] }
   assert.strictEqual(normalizePeerRecord({ ...base, rekeyOf: topic(G0), groupEpoch: 2 }, OWNER).groupEpoch, 2)

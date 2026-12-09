@@ -37,6 +37,12 @@ function createPeerReceiver (getDependencies) {
           // Legacy replicated controls have a sender-local id or no routing.
           // The registered core supplies the authoritative conversation scope.
           if (record.groupId && record.groupId !== conv.groupId) return
+          // The participant list a new secret arrived with already includes
+          // every membership change made under an earlier one. Read late from
+          // a retiring core, such a change could undo a later one, such as
+          // dropping someone the owner removed and then let back in.
+          if (reportedTopic && reportedTopic !== topic &&
+              (record.type === 'group_member_removed' || record.type === 'group_member_added')) return
           record.groupTopicHex = topic
         } else if (record.groupTopicHex || GROUP_CONTROLS.has(record.type)) return
         record.conversationId = conv.id
