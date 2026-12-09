@@ -5,21 +5,17 @@
  * first contact through the sealed mailbox. It runs beside v2 and shares no
  * state, topic, key or wire format with it.
  *
- * Seams left for later PRs:
- * - M4b (delivery): `hooks.onAppend` fires after every local append with the
- *   conversation's presence view; the `app` frame carries acks and delivery
- *   states; kdf.pairSecret is the base of the derived ack tokens.
- * - M5 (browser): everything platform-specific is injected: `store`
- *   (Corestore), `kv`, `createSwarm` (a relay connection per session),
- *   `mailbox.post` (mixFetch), `now`, `timers`.
- * - M10b (v2 import session) and M9 (history listing): the `historyKeys`
- *   frame (`__history_keys`) is exchanged here; matching v2 blocks is theirs.
- * - P1 (push): `push.issue` / `push.revoke`.
+ * Delivery (M4b): appends go through delivery.js (blind-peer fallback and
+ * sending states); catch-up.js fetches from the blind peer and queues acks
+ * (ack-queue.js); group-admin.js holds membership and the re-key.
+ *
+ * Seams: M8 `blindPeer` (blind-peer-client.js); M5 `store`, `kv`,
+ * `createSwarm`, `mailbox.post`, `now`, `timers`; M9/M10b the `historyKeys`
+ * frame; P1 `push.issue`, `push.revoke`, `push.ping`.
  */
 
 const EventEmitter = require('bare-events')
 const b4a = require('b4a')
-const sodium = require('sodium-universal')
 const kdf = require('./kdf')
 const { ConversationState } = require('./conversation-state')
 const { PresenceView } = require('./presence-view')
@@ -27,9 +23,14 @@ const { ConversationSession } = require('./session')
 const { CoreSync } = require('./core-sync')
 const { SealedMailbox } = require('./mailbox')
 const { PushCaps } = require('./push-caps')
-const { validateInvite, TYPES: INVITE, MAX_GROUP_MEMBERS } = require('./invites')
-const { TYPES: RECORD, newMessageId } = require('./records')
+const { validateInvite, TYPES: INVITE } = require('./invites')
+const { TYPES: RECORD, newMessageId, normalizeBinding } = require('./records')
 const { MemoryKV } = require('./memory-kv')
+const { BlindPeerClient } = require('./blind-peer-client')
+const { AckQueue } = require('./ack-queue')
+const { Delivery, RESUME_DELAY_MS } = require('./delivery')
+const { CatchUp } = require('./catch-up')
+const { GroupAdmin } = require('./group-admin')
 
 const { directConversationId } = kdf
 
@@ -37,12 +38,13 @@ const INDEX_KEY = 'v3/conversations'
 const STATE_PREFIX = 'v3/conv/'
 const ROTATE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 const ROTATION_CHECK_MS = 60 * 60 * 1000
+const ADMIN_RETRY_MS = 60 * 1000
 
 class Messenger extends EventEmitter {
   constructor ({
     identity, store, kv = new MemoryKV(), createSwarm = null, mailbox = null,
-    push = {}, hooks = {}, now = Date.now, timers, random,
-    acceptInvite = () => true
+    blindPeer = null, push = {}, hooks = {}, now = Date.now, timers, random,
+    acceptInvite = () => true, options = {}
   }) {
     super()
     kdf.requireIdentity(identity)
@@ -59,14 +61,27 @@ class Messenger extends EventEmitter {
       ? new SealedMailbox({ identity, post: mailbox.post, stamp: mailbox.stamp, now })
       : null
     this.push = new PushCaps({ kv, issue: push.issue, revoke: push.revoke, now })
+    this.pushPing = typeof push.ping === 'function' ? push.ping : null
     this.sync = new CoreSync({
       store,
       identity,
       kv,
       now,
       onRecord: (e) => this._onRecord(e),
-      onProgress: (state) => this._sessionOf(state.id, s => s.gossipSoon())
+      onProgress: (state, entry) => {
+        this._sessionOf(state.id, s => s.gossipSoon())
+        if (this.catchUp_) this.catchUp_.onGrowth(state, entry)
+      }
     })
+    this.blind = blindPeer ? new BlindPeerClient(blindPeer) : null
+    this.acks = this.blind ? new AckQueue({ client: this.blind, kv, now, timers: this.timers, delay: options.ackDelay, onSent: (e) => this.emit('ack-sent', e) }) : null
+    this.delivery = new Delivery({ messenger: this, client: this.blind, kv, now, timers: this.timers, options: options.delivery })
+    this.catchUp_ = this.blind ? new CatchUp({ messenger: this, client: this.blind, acks: this.acks, timers: this.timers, options: options.catchUp }) : null
+    this.groups = new GroupAdmin(this, options.rekey)
+    this._resumeDelayMs = options.delivery?.resumeDelayMs ?? RESUME_DELAY_MS
+    this._adminRetryMs = options.rekey?.retryMs ?? ADMIN_RETRY_MS
+    this._catchUpTimer = null
+    this._adminTimer = null
     this.states = new Map()
     this.views = new Map()
     this.sessions = new Map()
@@ -80,8 +95,15 @@ class Messenger extends EventEmitter {
       const json = await this.kv.get(STATE_PREFIX + id)
       if (json) await this._activate(ConversationState.fromJSON(json))
     }
+    await this.delivery.ready()
+    if (this.acks) await this.acks.ready()
     this._rotationTimer = this.timers.setInterval(() => this._checkRotations(), ROTATION_CHECK_MS)
+    this._adminTimer = this.timers.setInterval(() => this.groups.resume(), this._adminRetryMs)
+    // Once direct peers had a chance to connect, fetch what absent members
+    // left with the blind peer.
+    if (this.catchUp_) this._catchUpTimer = this.timers.setTimeout(() => this.catchUp(), this._resumeDelayMs)
     await this._checkRotations()
+    await this.groups.resume({ force: true })
   }
 
   conversation (id) {
@@ -107,61 +129,26 @@ class Messenger extends EventEmitter {
       state = new ConversationState({ id, kind: 'dm', secret: kdf.dmSecret(this.identity, peer), self: this.self, peer })
       await this._activate(state, { fresh: true })
     }
-    await this._deposit(peer, { v: 3, t: INVITE.DM, ts: this.now(), name, core: this._myBinding(state) })
+    await this._deposit(peer, { v: 3, t: INVITE.DM, ts: this.now(), name, core: normalizeBinding(this._myBinding(state)) })
     return id
   }
 
   /** Create a group we own and invite `members` through the mailbox. */
-  async createGroup ({ name = '', members = [] } = {}) {
-    if (members.length + 1 > MAX_GROUP_MEMBERS) throw new Error('v3: group too large')
-    const groupId = b4a.alloc(32)
-    sodium.randombytes_buf(groupId)
-    const state = new ConversationState({
-      id: kdf.groupConversationId(groupId),
-      kind: 'group',
-      secret: kdf.groupSecret(groupId),
-      self: this.self,
-      owner: this.self,
-      groupId: b4a.toString(groupId, 'hex'),
-      name
-    })
-    state.addMember(this.self)
-    await this._activate(state, { fresh: true })
-    await this.sync.append(state, {
-      v: 3, t: RECORD.MEMBER_ADDED, ts: this.now(), member: this.self, name: '', core: this._myBinding(state)
-    })
-    for (const member of members) await this.inviteToGroup(state.id, member)
-    return state.id
+  createGroup (opts) {
+    return this.groups.create(opts)
   }
 
   /** Owner only: invite one more member. They are admitted when their core arrives. */
-  async inviteToGroup (conversationId, memberHex) {
-    const state = this._owned(conversationId)
-    const member = memberHex.toLowerCase()
-    if (state.members.size + state.pending.size + 1 > MAX_GROUP_MEMBERS) throw new Error('v3: group full')
-    state.addPending(member)
-    await this._save(state)
-    await this._deposit(member, {
-      v: 3,
-      t: INVITE.GROUP,
-      ts: this.now(),
-      groupId: state.groupId,
-      name: state.name,
-      owner: state.owner,
-      members: state.order.map(id => ({ identity: id, name: state.members.get(id).name, core: state.members.get(id).current }))
-    })
+  inviteToGroup (conversationId, memberHex) {
+    return this.groups.invite(conversationId, memberHex)
   }
 
   /**
-   * Owner only: remove a member. Re-keying the group after a removal (a new
-   * groupId, and core rotation onto it) is not part of this PR.
+   * Owner only: remove a member, then move the group to a new secret that
+   * only the remaining members get (group-admin.js).
    */
-  async removeFromGroup (conversationId, memberHex) {
-    const state = this._owned(conversationId)
-    const member = memberHex.toLowerCase()
-    if (member === this.self) throw new Error('v3: the owner cannot remove itself')
-    await this.sync.append(state, { v: 3, t: RECORD.MEMBER_REMOVED, ts: this.now(), member })
-    await this._memberGone(state, member)
+  removeFromGroup (conversationId, memberHex) {
+    return this.groups.remove(conversationId, memberHex)
   }
 
   // ── Messages ───────────────────────────────────────────────────────────────
@@ -169,20 +156,52 @@ class Messenger extends EventEmitter {
   /** Append a message to our core. Online neighbours replicate it directly. */
   async send (conversationId, body) {
     const state = this._state(conversationId)
+    if (state.removed) throw new Error('v3: removed from ' + conversationId)
     const id = newMessageId()
-    const result = await this.sync.append(state, { v: 3, t: RECORD.MESSAGE, id, ts: this.now(), body })
+    const result = await this._appendTracked(state, { v: 3, t: RECORD.MESSAGE, id, ts: this.now(), body })
+    return { id, coreKey: result.coreKey, seq: result.seq }
+  }
+
+  /** Append to our writer core, and hand the append to delivery. */
+  async _appendTracked (state, record, { extra = [] } = {}) {
+    const index = state.rotation.index
+    const result = await this.sync.append(state, record)
+    await this.delivery.onAppend(state, { coreKey: result.coreKey, length: result.length, index, epoch: state.epoch, extra })
     this._sessionOf(state.id, s => s.gossipSoon())
     if (typeof this.hooks.onAppend === 'function') {
-      this.hooks.onAppend({ conversationId, coreKey: result.coreKey, seq: result.seq, length: result.length, view: this.views.get(state.id) })
+      this.hooks.onAppend({ conversationId: state.id, coreKey: result.coreKey, seq: result.seq, length: result.length, view: this.views.get(state.id) })
     }
-    return { id, coreKey: result.coreKey, seq: result.seq }
+    return result
+  }
+
+  /** 'delivered' | 'sent' | 'sending' for one of our messages, or null. */
+  deliveryState (coreKey, seq) {
+    return this.delivery.stateOf(coreKey, seq)
+  }
+
+  /** Our cores with messages still Sending… (beforeunload, W11). */
+  sending () {
+    return this.delivery.sending()
+  }
+
+  /**
+   * Fetch from the blind peer what absent members left there: one
+   * conversation at a time, each over a fresh link (catch-up.js). The app
+   * calls it on a push ping or when it opens.
+   */
+  catchUp (conversationIds = null) {
+    return this.catchUp_ ? this.catchUp_.run(conversationIds) : Promise.resolve([])
   }
 
   /** Rotate our writer core (also done automatically every 30 days). */
   async rotateCore (conversationId) {
     const state = this._state(conversationId)
-    await this.sync.rotate(state)
+    const index = state.rotation.index
+    const epoch = state.epoch
+    const { appended } = await this.sync.rotate(state)
     await this._save(state)
+    // The old core's last record points at the new core: absent members need it.
+    if (appended) await this.delivery.onAppend(state, { coreKey: appended.coreKey, length: appended.length, index, epoch })
     this._coresChanged(state)
     this._announceCores(state)
   }
@@ -206,7 +225,9 @@ class Messenger extends EventEmitter {
   /** Fetch and apply invites addressed to us. */
   async drainMailbox () {
     if (!this.mailbox) return []
-    return this.mailbox.drain((entry) => this._onInvite(entry))
+    const delivered = await this.mailbox.drain((entry) => this._onInvite(entry))
+    await this.groups.resume()
+    return delivered
   }
 
   async _deposit (recipient, payload) {
@@ -231,7 +252,7 @@ class Messenger extends EventEmitter {
       if (state.setCore(sender, invite.core) === 'invalid') return true
       if (fresh) {
         await this._activate(state, { fresh: true })
-        await this._deposit(sender, { v: 3, t: INVITE.DM, ts: this.now(), name: '', core: this._myBinding(state) })
+        await this._deposit(sender, { v: 3, t: INVITE.DM, ts: this.now(), name: '', core: normalizeBinding(this._myBinding(state)) })
         this.emit('conversation', { conversationId: id, kind: 'dm', from: sender, name: invite.name })
       } else {
         await this._coreLearned(state, sender)
@@ -239,31 +260,7 @@ class Messenger extends EventEmitter {
       return true
     }
 
-    if (invite.t === INVITE.GROUP) {
-      if (sender !== invite.owner) return true
-      const groupId = b4a.from(invite.groupId, 'hex')
-      const id = kdf.groupConversationId(groupId)
-      if (this.states.has(id)) return true
-      const state = new ConversationState({
-        id, kind: 'group', secret: kdf.groupSecret(groupId), self: this.self, owner: invite.owner, groupId: invite.groupId, name: invite.name
-      })
-      for (const m of invite.members) {
-        state.addMember(m.identity, { name: m.name })
-        if (m.core) state.setCore(m.identity, m.core)
-      }
-      state.addMember(this.self)
-      await this._activate(state, { fresh: true })
-      await this._deposit(invite.owner, { v: 3, t: INVITE.JOIN, ts: this.now(), conv: id, core: this._myBinding(state) })
-      this.emit('conversation', { conversationId: id, kind: 'group', from: sender, name: invite.name })
-      return true
-    }
-
-    if (invite.t === INVITE.JOIN) {
-      const state = this.states.get(invite.conv)
-      if (state && state.isOwner()) await this._admit(state, sender, invite.core)
-      return true
-    }
-    return true
+    return this.groups.onInvite(sender, invite)
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
@@ -273,9 +270,14 @@ class Messenger extends EventEmitter {
     await this.sync.ensureWriter(state)
     await this.sync.openAll(state)
     if (fresh) await this._save(state, { index: true })
+    await this._startSession(state)
+  }
+
+  /** A fresh presence view and session for the state's current secret. */
+  async _startSession (state) {
     const view = new PresenceView({ state, identity: this.identity, now: this.now })
     this.views.set(state.id, view)
-    if (!this.createSwarm || this.closed) return
+    if (!this.createSwarm || this.closed || state.removed) return
     const session = new ConversationSession({
       state,
       view,
@@ -286,10 +288,11 @@ class Messenger extends EventEmitter {
       timers: this.timers,
       random: this.random
     })
-    session.on('peer', (peer) => this._onPeer(state, peer))
+    session.on('peer', (peer) => this._onPeer(state, peer).catch(err => this.emit('warning', err)))
     session.on('peer-closed', (peer) => this.emit('peer-closed', { conversationId: state.id, identity: peer.identity }))
     session.on('frame', (frame) => this._onFrame(state, frame).catch(err => this.emit('warning', err)))
     session.on('day', (day) => this.emit('session-day', { conversationId: state.id, ...day }))
+    session.on('claims', () => this.delivery.onClaims(state))
     session.on('error', (err) => this.emit('warning', err))
     this.sessions.set(state.id, session)
     await session.start()
@@ -312,12 +315,13 @@ class Messenger extends EventEmitter {
     const from = peer.identity
     switch (name) {
       case 'cores': {
-        if (state.isOwner() && state.pending.has(from)) {
-          await this._admit(state, from, value.current)
-          break
+        if (state.isOwner() && (state.pending.has(from) || state.rekeyWaiting[from])) {
+          await this.groups._serial(state.id, () => this.groups.onMemberCore(state, from, value.current))
+          if (state.pending.has(from)) break
         }
         if (!state.isMember(from)) break
-        let changed = state.setCore(from, value.current) === 'new'
+        const result = state.setCore(from, value.current)
+        let changed = result === 'new' || result === 'history'
         for (const p of value.previous) changed = state.addPreviousCore(from, p) || changed
         if (changed) await this._coreLearned(state, from)
         break
@@ -356,13 +360,16 @@ class Messenger extends EventEmitter {
       // successor is history we may still need, never newer than what we have.
       const current = state.members.get(writer)?.current
       const learned = current && current.key === coreKey
-        ? state.setCore(writer, record.core) === 'new'
+        ? ['new', 'history'].includes(state.setCore(writer, record.core))
         : state.addPreviousCore(writer, record.core)
       if (learned) await this._coreLearned(state, writer)
       return
     }
-    // Membership records count only from the owner's own cores.
+    // Membership records count only from the owner's own cores, and only of
+    // the current epoch: an earlier epoch's records are history, and replaying
+    // them after a re-key could re-add a removed member.
     if (state.kind !== 'group' || writer !== state.owner || state.isOwner()) return
+    if (state.coreEpoch(coreKey) !== state.epoch) return
     if (record.t === RECORD.MEMBER_ADDED) {
       const added = state.addMember(record.member, { name: record.name })
       // The record names the core the member joined with. If we already know a
@@ -372,11 +379,14 @@ class Messenger extends EventEmitter {
       if (record.core) {
         learned = (state.members.get(record.member).current
           ? state.addPreviousCore(record.member, record.core)
-          : state.setCore(record.member, record.core) === 'new') || learned
+          : ['new', 'history'].includes(state.setCore(record.member, record.core))) || learned
       }
       if (learned) await this._coreLearned(state, record.member)
     } else if (record.t === RECORD.MEMBER_REMOVED) {
       if (record.member === this.self) {
+        if (state.removed) return
+        state.removed = true
+        await this._save(state)
         this.emit('removed', { conversationId: state.id })
         await this._closeSession(state.id)
         return
@@ -385,28 +395,11 @@ class Messenger extends EventEmitter {
     }
   }
 
-  /** Owner: an invitee's core arrived; write `group_member_added` with it. */
-  async _admit (state, member, binding) {
-    if (!state.pending.has(member) && !state.isMember(member)) return
-    const wasMember = state.isMember(member)
-    state.addMember(member)
-    const result = state.setCore(member, binding)
-    if (result === 'invalid' || (wasMember && result !== 'new')) {
-      // A bad core, or the same join arriving twice (mailbox and channel):
-      // nothing to record.
-      if (!wasMember) {
-        state.removeMember(member)
-        state.addPending(member)
-      }
-      return
-    }
-    await this.sync.append(state, { v: 3, t: RECORD.MEMBER_ADDED, ts: this.now(), member, name: '', core: state.members.get(member).current })
-    await this._coreLearned(state, member)
-  }
-
   async _memberGone (state, member) {
     const cores = state.allCores().filter(c => c.identity === member).map(c => c.key)
     if (!state.removeMember(member)) return
+    delete state.rekeyWaiting[member]
+    this.delivery.memberRemoved(state, member)
     await this.sync.closeCores(cores)
     await this.push.memberRemoved(state.id, member)
     await this._save(state)
@@ -443,7 +436,7 @@ class Messenger extends EventEmitter {
 
   async _checkRotations () {
     for (const state of this.states.values()) {
-      if (this.now() - state.rotation.startedAt >= ROTATE_AFTER_MS) {
+      if (!state.removed && this.now() - state.rotation.startedAt >= ROTATE_AFTER_MS) {
         await this.rotateCore(state.id).catch(err => this.emit('warning', err))
       }
     }
@@ -488,6 +481,11 @@ class Messenger extends EventEmitter {
     if (this.closed) return
     this.closed = true
     this.timers.clearInterval(this._rotationTimer)
+    this.timers.clearInterval(this._adminTimer)
+    this.timers.clearTimeout(this._catchUpTimer)
+    await this.delivery.close()
+    if (this.catchUp_) await this.catchUp_.close()
+    if (this.acks) this.acks.close()
     await Promise.all([...this.sessions.keys()].map(id => this._closeSession(id)))
     await this.sync.close()
   }

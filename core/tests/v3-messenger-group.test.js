@@ -11,7 +11,9 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const b4a = require('b4a')
 const { createHarness, until, inbox } = require('./helpers/v3-harness')
+const crypto = require('hypercore-crypto')
 const { NEIGHBOUR_CAP, MAX_CONNECTIONS } = require('../lib/v3')
+const { ackToken, tokenHash } = require('../lib/v3/ack-tokens')
 
 async function drainAll (peers) {
   for (const p of peers) await p.messenger.drainMailbox()
@@ -129,12 +131,24 @@ test('group: removal drops the member everywhere and tells it', async (t) => {
   await until(() => !a.messenger.session(conv).peers.has(b.hex), { what: 'connection closed' })
 })
 
-test('T-10: 20 members all online; neighbour cap holds; a message reaches everyone; nobody is absent', { timeout: 240000 }, async (t) => {
-  const h = await createHarness({ size: 5 })
+test('T-10: 20 members all online; neighbour cap holds; a message reaches everyone; no blind peer, no push; then only the offline member', { timeout: 240000 }, async (t) => {
+  const h = await createHarness({ size: 5, blindPeer: true })
   t.after(() => h.teardown())
-  const owner = await h.createPeer()
+  // Push: each member issues opaque tokens; pings are recorded by (sender, member).
+  const pings = []
+  const pushFor = (who) => ({
+    issue: async () => ({ token: crypto.randomBytes(16), expiresAt: Date.now() + 3600 * 1000 }),
+    ping: async ({ member }) => { pings.push({ from: who.hex, member }) }
+  })
+  async function peerWithPush () {
+    const who = {}
+    const p = await h.createPeer({ push: { issue: (...args) => pushFor(who).issue(...args), ping: (e) => pushFor(who).ping(e) } })
+    who.hex = p.hex
+    return p
+  }
+  const owner = await peerWithPush()
   const members = []
-  for (let i = 0; i < 19; i++) members.push(await h.createPeer())
+  for (let i = 0; i < 19; i++) members.push(await peerWithPush())
   const all = [owner, ...members]
   const conv = await formGroup(owner, members)
   const ids = all.map(p => p.hex)
@@ -175,8 +189,18 @@ test('T-10: 20 members all online; neighbour cap holds; a message reaches everyo
     return all.every(p => p === sender || view.reached(p.hex, sender.hex, sent.seq + 1))
   }, { what: 'every member reached', timeout: 60000, interval: 500 })
 
-  // One member goes offline: after 30 s of silence it alone is absent.
-  const gone = members[3]
+  // Past the 30 s check (compressed): the blind peer never saw this core, and nobody was pinged.
+  await new Promise(resolve => setTimeout(resolve, 2500))
+  assert.ok(!h.blind.log.holds.some(x => x.core === sent.coreKey), 'the blind peer saw the core')
+  assert.ok(!h.blind.log.adds.some(x => x.core === sent.coreKey))
+  assert.deepEqual(pings.filter(p => p.from === sender.hex), [])
+  await until(() => sender.messenger.deliveryState(sent.coreKey, sent.seq) === 'delivered', { what: 'Delivered to all 19', timeout: 30000, interval: 250 })
+
+  // One member goes offline: after 30 s of silence it alone is absent. It is
+  // one the sender is connected to, so the sender holds its push token.
+  const senderSession = sender.messenger.session(conv)
+  const gone = members.find(p => p !== sender && senderSession.peers.has(p.hex))
+  await until(async () => Object.keys(await sender.messenger.push.tokens(conv)).includes(gone.hex), { what: 'push token from gone' })
   await gone.stop()
   const shift = { ms: 0 }
   for (const p of all) if (p !== gone) p.messenger.view(conv).now = () => Date.now() + shift.ms
@@ -186,4 +210,12 @@ test('T-10: 20 members all online; neighbour cap holds; a message reaches everyo
     for (const p of all) if (p !== gone) p.messenger.session(conv).gossip()
     return all.every(p => p === gone || b4a.equals(b4a.from(JSON.stringify(p.messenger.view(conv).absent())), b4a.from(JSON.stringify([gone.hex]))))
   }, { what: 'only the offline member is absent', timeout: 60000, interval: 500 })
+
+  // The next message is registered for that member alone, and only it is pinged.
+  const second = await sender.messenger.send(conv, { text: 'one is away' })
+  await until(() => h.blind.log.holds.some(x => x.core === second.coreKey), { what: 'hold for the absent member', timeout: 20000 })
+  const goneToken = b4a.toString(tokenHash(ackToken(sender.identity, gone.hex, b4a.from(second.coreKey, 'hex'))), 'hex')
+  assert.deepEqual(h.blind.log.holds.find(x => x.core === second.coreKey).tokens, [goneToken])
+  await until(() => pings.some(p => p.from === sender.hex), { what: 'ping' })
+  assert.deepEqual(pings.filter(p => p.from === sender.hex).map(p => p.member), [gone.hex])
 })

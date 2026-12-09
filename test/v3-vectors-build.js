@@ -19,6 +19,7 @@ const wire = require('../core/lib/v3/wire')
 const { ConversationState } = require('../core/lib/v3/conversation-state')
 const { ackToken, tokenHash } = require('../core/lib/v3/ack-tokens')
 const hold = require('../core/lib/v3/hold')
+const { validateInvite } = require('../core/lib/v3/invites')
 const { directConversationId } = kdf
 
 const hex = (buf) => b4a.toString(buf, 'hex')
@@ -36,7 +37,8 @@ const INPUTS = Object.freeze({
   authNonce: hex(fill(16, 0x05)),
   claimLengths: [3, 0],
   mailboxPayload: { v: 3, t: 'vector', ts: 1796817600000, text: 'sealed to bob' },
-  hold: { seq: 1796817600001, start: 1, budget: 1048576, ackLength: 3 }
+  hold: { seq: 1796817600001, start: 1, budget: 1048576, ackLength: 3 },
+  rekeyGroupId: hex(fill(32, 0x0b))
 })
 
 function identities () {
@@ -82,6 +84,23 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
   const coreKey = b4a.from(binding.key, 'hex')
   const token = ackToken(bob, aliceHex, coreKey)
   const holdBody = hold.signHold(coreKeyPair, { seq: INPUTS.hold.seq, ts: now, start: INPUTS.hold.start, budget: INPUTS.hold.budget, tokens: [tokenHash(token)] })
+
+  // M4b: the re-key invite and the join that confirms it.
+  const groupCtx = kdf.conversationContext(kdf.groupSecret(b4a.from(INPUTS.rekeyGroupId, 'hex')))
+  const rekeyBinding = records.signCoreBinding(alice, groupCtx, coreKeyPair)
+  const rekey = validateInvite({
+    v: 3,
+    t: 'group-rekey',
+    ts: now,
+    conv: kdf.groupConversationId(groupId),
+    epoch: 1,
+    groupId: INPUTS.rekeyGroupId,
+    name: 'vectors',
+    owner: aliceHex,
+    members: [{ identity: aliceHex, name: '', core: rekeyBinding }, { identity: bobHex, name: '', core: null }],
+    past: [{ epoch: 0, groupId: INPUTS.groupId }]
+  })
+  const join = validateInvite({ v: 3, t: 'group-join', ts: now, conv: kdf.groupConversationId(groupId), epoch: 1, core: rekeyBinding })
 
   const auth = mailbox.createAuthRequest(bob, 'list', [], now, b4a.from(INPUTS.authNonce, 'hex'))
 
@@ -153,6 +172,12 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
       signedBytes: hex(hold.holdBytes({ coreKey, seq: holdBody.seq, ts: holdBody.ts, start: holdBody.start, budget: holdBody.budget, tokens: [tokenHash(token)] })),
       body: holdBody,
       ack: hold.ackBody(coreKey, INPUTS.hold.ackLength, token)
+    },
+    rekey: {
+      groupContext: hex(groupCtx),
+      invite: rekey,
+      join,
+      box: existing?.rekey?.box || (fresh ? hex(mailbox.sealEnvelope(alice, bobHex, rekey)) : null)
     },
     mailbox: {
       authRequest: auth,

@@ -51,7 +51,7 @@ test('the vectors open and verify, not only re-encode', () => {
   assert.ok(mailbox.verifyAuthRequest(vectors.mailbox.authRequest))
 })
 
-test('the M4b vectors verify: neighbours, ack token, hold, ack', () => {
+test('the M4b vectors verify: neighbours, ack token, hold, ack, re-key invite', () => {
   const { alice, bob } = identities()
   const claims = wire.decode('claims', b4a.from(vectors.wire.claims, 'hex'))
   const bobIndex = vectors.roster.order.indexOf(vectors.identities.bob)
@@ -69,4 +69,9 @@ test('the M4b vectors verify: neighbours, ack token, hold, ack', () => {
   assert.equal(parsed.core, vectors.ackToken.coreKey)
   assert.deepEqual(parsed.tokens, [vectors.ackToken.tokenHash])
   assert.equal(hold.verifyAck(vectors.hold.ack).tokenHash, vectors.ackToken.tokenHash)
+
+  const opened = mailbox.openEnvelope(bob, b4a.from(vectors.rekey.box, 'hex'))
+  assert.deepEqual(opened.payload, vectors.rekey.invite)
+  const groupCtx = b4a.from(vectors.rekey.groupContext, 'hex')
+  assert.ok(records.verifyCoreBinding(vectors.rekey.join.core, vectors.identities.alice, groupCtx))
 })

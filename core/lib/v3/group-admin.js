@@ -1,0 +1,385 @@
+'use strict'
+
+/**
+ * Group membership for protocol v3: creating, inviting, admitting, and the
+ * re-key after a removal.
+ *
+ * The re-key mirrors v2's proven semantics (ipc-handler `_removeMember`,
+ * `_rekeyGroup`, `_applyRekey`), done the v3 way:
+ *
+ * Owner, removing M:
+ *  1. The removal is saved first, with the new groupId already drawn, so an
+ *     interrupted removal resumes on the same secret and never rotates twice.
+ *  2. `group_member_removed` goes into the owner's current core, under the
+ *     old secret M can still read, and delivery tracks it for M as well, so M
+ *     learns it was removed even through the blind peer.
+ *  3. M is dropped: its cores close, its push token is revoked, its token
+ *     leaves every hold. After a short grace (the removal record replicating
+ *     to M, if connected) the old session closes.
+ *  4. The group moves to epoch + 1: new groupId, so a new secret, ctx, topics
+ *     and encryption key, and a new writer core under them. The old core gets
+ *     no `next-core`: M can read it, and must never learn a new core key.
+ *     Nothing of the new epoch is ever sent where M can read it, so M can't
+ *     fetch new messages by core key, from the blind peer or anyone.
+ *  5. Each remaining member, and each invitee that hasn't joined yet, gets a
+ *     sealed `group-rekey` through the mailbox,
+ *     and stays "waiting" until its core of the new epoch reaches the owner
+ *     (its `group-join` reply, or its `cores` frame on the new topic). The
+ *     owner then writes `group_member_added` with that core, so members who
+ *     were offline learn it from the owner's core. Waiting members get the
+ *     invite again at 1 min, doubling to 30 min, up to MAX_RESENDS times, and
+ *     once more at each start.
+ *
+ * Member, on `group-rekey` from the owner:
+ *  - an older or equal epoch is ignored, except that a repeat of the current
+ *    one re-sends our join (the owner may have missed it);
+ *  - otherwise: drop members the owner no longer lists, switch epochs (old
+ *    session closed, new writer core, new session on the new topic), take the
+ *    cores the invite carries, and send our new core in a `group-join`. Until
+ *    that join is posted, `joinPending` stays set and every start and mailbox
+ *    drain retries it. The mailbox entry itself is only acknowledged once the
+ *    switch is saved, so an interrupted switch is redelivered.
+ *
+ * Messages around the switch all arrive: cores of earlier epochs stay open as
+ * previous cores, readable with that epoch's key; a member that hadn't
+ * switched yet announces its old core as previous once it has, and others
+ * read it to its end. Membership records count only from the owner's cores of
+ * the current epoch.
+ */
+
+const b4a = require('b4a')
+const sodium = require('sodium-universal')
+const kdf = require('./kdf')
+const { ConversationState } = require('./conversation-state')
+const { TYPES: INVITE, MAX_GROUP_MEMBERS } = require('./invites')
+const { TYPES: RECORD, normalizeBinding } = require('./records')
+
+const REMOVAL_GRACE_MS = 5000
+const RESEND_MIN_MS = 60 * 1000
+const RESEND_MAX_MS = 30 * 60 * 1000
+const MAX_RESENDS = 12
+
+function randomGroupId () {
+  const id = b4a.alloc(32)
+  sodium.randombytes_buf(id)
+  return b4a.toString(id, 'hex')
+}
+
+class GroupAdmin {
+  constructor (messenger, { graceMs = REMOVAL_GRACE_MS, resendMinMs = RESEND_MIN_MS, resendMaxMs = RESEND_MAX_MS, maxResends = MAX_RESENDS } = {}) {
+    this.m = messenger
+    this.graceMs = graceMs
+    this.resendMinMs = resendMinMs
+    this.resendMaxMs = resendMaxMs
+    this.maxResends = maxResends
+    this._serials = new Map()
+  }
+
+  /** Run admin operations on one conversation one after another. */
+  _serial (id, fn) {
+    const prev = this._serials.get(id) || Promise.resolve()
+    const next = prev.catch(() => {}).then(fn)
+    this._serials.set(id, next)
+    return next.finally(() => { if (this._serials.get(id) === next) this._serials.delete(id) })
+  }
+
+  async create ({ name = '', members = [] } = {}) {
+    const m = this.m
+    if (members.length + 1 > MAX_GROUP_MEMBERS) throw new Error('v3: group too large')
+    const groupId = randomGroupId()
+    const state = new ConversationState({
+      id: kdf.groupConversationId(b4a.from(groupId, 'hex')),
+      kind: 'group',
+      secret: kdf.groupSecret(groupId),
+      self: m.self,
+      owner: m.self,
+      groupId,
+      name
+    })
+    state.addMember(m.self)
+    await m._activate(state, { fresh: true })
+    await m._appendTracked(state, { v: 3, t: RECORD.MEMBER_ADDED, ts: m.now(), member: m.self, name: '', core: m._myBinding(state) })
+    for (const member of members) await this.invite(state.id, member)
+    return state.id
+  }
+
+  /** Owner only: invite one more member. They are admitted when their core arrives. */
+  invite (conversationId, memberHex) {
+    return this._serial(conversationId, async () => {
+      const m = this.m
+      const state = m._owned(conversationId)
+      const member = memberHex.toLowerCase()
+      if (state.members.size + state.pending.size + 1 > MAX_GROUP_MEMBERS) throw new Error('v3: group full')
+      state.addPending(member)
+      await m._save(state)
+      const payload = {
+        v: 3,
+        t: INVITE.GROUP,
+        ts: m.now(),
+        groupId: state.groupId,
+        name: state.name,
+        owner: state.owner,
+        members: this._memberList(state)
+      }
+      if (state.epoch > 0) Object.assign(payload, { conv: state.id, epoch: state.epoch })
+      await m._deposit(member, payload)
+    })
+  }
+
+  _memberList (state) {
+    return state.order.map(id => {
+      const member = state.members.get(id)
+      return { identity: id, name: member.name, core: member.current ? normalizeBinding(member.current) : null }
+    })
+  }
+
+  /** Owner only: remove a member and move the group to a new secret. */
+  remove (conversationId, memberHex) {
+    return this._serial(conversationId, async () => {
+      const m = this.m
+      const state = m._owned(conversationId)
+      const member = memberHex.toLowerCase()
+      if (member === m.self) throw new Error('v3: the owner cannot remove itself')
+      if (state.removal && state.removal.member !== member) await this._finishRemoval(state, { grace: false })
+      if (!state.removal) {
+        if (!state.isMember(member)) throw new Error('v3: not a member')
+        state.removal = { member, groupId: randomGroupId(), epoch: state.epoch + 1, recorded: false }
+        await m._save(state)
+      }
+      await this._finishRemoval(state, { grace: true })
+    })
+  }
+
+  async _finishRemoval (state, { grace }) {
+    const m = this.m
+    const r = state.removal
+    if (!r.recorded) {
+      await m._appendTracked(state, { v: 3, t: RECORD.MEMBER_REMOVED, ts: m.now(), member: r.member }, { extra: [r.member] })
+      r.recorded = true
+      await m._save(state)
+    }
+    if (state.isMember(r.member)) await m._memberGone(state, r.member)
+    if (grace && this.graceMs > 0 && state.epoch < r.epoch) {
+      await new Promise(resolve => m.timers.setTimeout(resolve, this.graceMs))
+    }
+    await this._switch(state, r.groupId, r.epoch, {
+      prepare: () => {
+        // Members, and invitees who haven't joined yet: their invite carried
+        // the old secret, which the removed member knows too.
+        state.rekeyWaiting = {}
+        for (const id of [...state.order, ...state.pending]) if (id !== m.self) state.rekeyWaiting[id] = { due: 0, delay: 0, sent: 0 }
+        state.removal = null
+      }
+    })
+    if (state.removal) { // already switched before an interruption
+      state.removal = null
+      await m._save(state)
+    }
+    m.emit('rekeyed', { conversationId: state.id, epoch: state.epoch })
+    await this.distribute(state)
+  }
+
+  /**
+   * Move `state` to a new epoch: close the old session, switch the secret,
+   * start a new writer core under it, save, and open the new session.
+   * Idempotent: an epoch we already reached is left alone.
+   */
+  async _switch (state, groupId, epoch, { skipped = [], prepare = null } = {}) {
+    const m = this.m
+    if (state.epoch >= epoch) return false
+    await m._closeSession(state.id)
+    state.switchEpoch(groupId, epoch, skipped)
+    state.rotation = { index: state.rotation.index + 1, startedAt: m.now() }
+    await m.sync.ensureWriter(state)
+    if (prepare) prepare()
+    await m._save(state)
+    await m._startSession(state)
+    m._coresChanged(state)
+    return true
+  }
+
+  /** Owner: (re)send the new secret to members that haven't confirmed it. */
+  async distribute (state, { force = false } = {}) {
+    const m = this.m
+    if (!state.isOwner()) return
+    const now = m.now()
+    let changed = false
+    for (const [member, w] of Object.entries(state.rekeyWaiting)) {
+      if (!state.isMember(member) && !state.pending.has(member)) {
+        delete state.rekeyWaiting[member]
+        changed = true
+        continue
+      }
+      if (!force && (w.due > now || w.sent >= this.maxResends)) continue
+      try {
+        await m._deposit(member, this._rekeyPayload(state, member))
+      } catch (err) {
+        m.emit('warning', err)
+      }
+      w.sent++
+      w.delay = Math.min(Math.max(w.delay * 2, this.resendMinMs), this.resendMaxMs)
+      w.due = now + w.delay
+      changed = true
+    }
+    if (changed) await m._save(state)
+  }
+
+  _rekeyPayload (state, member) {
+    const since = state.members.get(member)?.since || 0
+    const members = this._memberList(state)
+    // An invitee that hasn't joined is listed too, so it knows it is meant.
+    if (!state.isMember(member)) members.push({ identity: member, name: '', core: null })
+    return {
+      v: 3,
+      t: INVITE.REKEY,
+      ts: this.m.now(),
+      conv: state.id,
+      epoch: state.epoch,
+      groupId: state.groupId,
+      name: state.name,
+      owner: state.owner,
+      members,
+      past: state.past.filter(p => p.epoch >= since).map(p => ({ epoch: p.epoch, groupId: p.groupId }))
+    }
+  }
+
+  /**
+   * Owner: a core arrived from a pending invitee (admission) or from a member
+   * that hasn't confirmed the current epoch. Returns true if handled here.
+   */
+  async onMemberCore (state, member, binding) {
+    if (!state.isOwner()) return false
+    if (state.pending.has(member)) {
+      await this._admit(state, member, binding)
+      if (state.isMember(member) && state.rekeyWaiting[member]) {
+        delete state.rekeyWaiting[member]
+        await this.m._save(state)
+      }
+      return true
+    }
+    if (!state.rekeyWaiting[member]) return false
+    const result = state.setCore(member, binding)
+    if (result === 'new') {
+      await this.m._appendTracked(state, { v: 3, t: RECORD.MEMBER_ADDED, ts: this.m.now(), member, name: '', core: normalizeBinding(state.members.get(member).current) })
+      await this.m._coreLearned(state, member)
+    }
+    if (result === 'new' || result === 'same') {
+      delete state.rekeyWaiting[member]
+      await this.m._save(state)
+    }
+    return result !== 'invalid'
+  }
+
+  /** Owner: an invitee's core arrived; write `group_member_added` with it. */
+  async _admit (state, member, binding) {
+    const m = this.m
+    if (!state.pending.has(member) && !state.isMember(member)) return
+    const wasMember = state.isMember(member)
+    state.addMember(member)
+    const result = state.setCore(member, binding)
+    if (result !== 'new') {
+      // A bad core, or the same join arriving twice (mailbox and channel).
+      if (!wasMember) {
+        state.removeMember(member)
+        state.addPending(member)
+      }
+      return
+    }
+    await m._appendTracked(state, { v: 3, t: RECORD.MEMBER_ADDED, ts: m.now(), member, name: '', core: normalizeBinding(state.members.get(member).current) })
+    await m._coreLearned(state, member)
+  }
+
+  /** Group invites, joins and re-keys from the mailbox. Returns true when done with the entry. */
+  async onInvite (sender, invite) {
+    if (invite.t === INVITE.GROUP) return this._onGroupInvite(sender, invite)
+    if (invite.t === INVITE.JOIN) {
+      const state = this.m.states.get(invite.conv)
+      if (state && state.isOwner() && invite.epoch === state.epoch) {
+        await this._serial(state.id, () => this.onMemberCore(state, sender, invite.core))
+      }
+      return true
+    }
+    if (invite.t === INVITE.REKEY) {
+      const state = this.m.states.get(invite.conv)
+      if (state) await this._serial(state.id, () => this._onRekey(state, sender, invite))
+      return true
+    }
+    return true
+  }
+
+  async _onGroupInvite (sender, invite) {
+    const m = this.m
+    if (sender !== invite.owner) return true
+    const own = kdf.groupConversationId(b4a.from(invite.groupId, 'hex'))
+    if (invite.epoch === 0 && invite.conv && invite.conv !== own) return true
+    const id = invite.conv || own
+    if (m.states.has(id)) return true
+    const state = new ConversationState({
+      id, kind: 'group', secret: kdf.groupSecret(invite.groupId), self: m.self, owner: invite.owner, groupId: invite.groupId, name: invite.name
+    })
+    state.epoch = invite.epoch
+    for (const mem of invite.members) {
+      state.addMember(mem.identity, { name: mem.name })
+      if (mem.core) state.setCore(mem.identity, mem.core)
+    }
+    state.addMember(m.self)
+    await m._activate(state, { fresh: true })
+    await m._deposit(invite.owner, { v: 3, t: INVITE.JOIN, ts: m.now(), conv: id, epoch: state.epoch, core: normalizeBinding(m._myBinding(state)) })
+    m.emit('conversation', { conversationId: id, kind: 'group', from: sender, name: invite.name })
+    return true
+  }
+
+  async _onRekey (state, sender, invite) {
+    const m = this.m
+    if (state.kind !== 'group' || state.removed || state.isOwner()) return
+    if (sender !== state.owner || invite.owner !== state.owner) return
+    if (invite.epoch <= state.epoch) {
+      if (invite.epoch === state.epoch && invite.groupId === state.groupId) await this._sendJoin(state)
+      return
+    }
+    if (!invite.members.some(mem => mem.identity === m.self)) return
+    const listed = new Set(invite.members.map(mem => mem.identity))
+    for (const id of [...state.order]) {
+      if (id !== m.self && !listed.has(id)) await m._memberGone(state, id)
+    }
+    for (const mem of invite.members) state.addMember(mem.identity, { name: mem.name })
+    await this._switch(state, invite.groupId, invite.epoch, {
+      skipped: invite.past,
+      prepare: () => {
+        if (invite.name) state.name = invite.name
+        state.joinPending = true
+      }
+    })
+    const learned = invite.members.filter(mem => mem.core && mem.identity !== m.self && state.setCore(mem.identity, mem.core) === 'new')
+    for (const mem of learned) await m._coreLearned(state, mem.identity)
+    await this._sendJoin(state)
+    m.emit('rekeyed', { conversationId: state.id, epoch: state.epoch })
+  }
+
+  async _sendJoin (state) {
+    const m = this.m
+    await m._deposit(state.owner, { v: 3, t: INVITE.JOIN, ts: m.now(), conv: state.id, epoch: state.epoch, core: normalizeBinding(m._myBinding(state)) })
+    if (state.joinPending) {
+      state.joinPending = false
+      await m._save(state)
+    }
+  }
+
+  /**
+   * Finish what an interruption left: a removal, a join not yet posted, and
+   * re-key invites due again. Runs at start (`force` re-sends once to every
+   * waiting member) and after each mailbox drain.
+   */
+  async resume ({ force = false } = {}) {
+    for (const state of [...this.m.states.values()]) {
+      if (state.kind !== 'group' || state.removed) continue
+      await this._serial(state.id, async () => {
+        if (state.removal && state.isOwner()) await this._finishRemoval(state, { grace: false })
+        else if (state.isOwner()) await this.distribute(state, { force })
+        if (state.joinPending && !state.isOwner()) await this._sendJoin(state)
+      }).catch(err => this.m.emit('warning', err))
+    }
+  }
+}
+
+module.exports = { GroupAdmin, REMOVAL_GRACE_MS, RESEND_MIN_MS, RESEND_MAX_MS, MAX_RESENDS }
