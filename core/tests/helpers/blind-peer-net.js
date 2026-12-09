@@ -63,8 +63,10 @@ class Network {
     this.servers.set(b4a.toString(keyPair.publicKey, 'hex'), { keyPair, onconnection })
   }
 
-  connect (remotePublicKey, keyPair) {
+  /** `host` is what the server sees as the remote address (rawStream.remoteHost). */
+  connect (remotePublicKey, keyPair, { host } = {}) {
     const [a, b] = duplexPair()
+    if (host) b.remoteHost = host
     const client = new NoiseSecretStream(true, a, { keyPair })
     this.streams.add(client)
     client.on('error', () => {})
