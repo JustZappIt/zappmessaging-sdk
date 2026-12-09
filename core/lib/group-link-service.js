@@ -49,6 +49,10 @@ const RATE_LIMIT = 20
 const FAST_POLL_MS = 10 * 1000
 const FAST_WINDOW_MS = 10 * 60 * 1000
 const MAX_TRACKED_REQUESTS = 512
+// Waiting approval requests kept per group. Identities are free, so without a
+// cap one link holder could grow the store and the owner's request list
+// without bound; more than a full group's worth cannot all be approved anyway.
+const MAX_PENDING_REQUESTS = MAX_MEMBERS
 
 const WAITING_STATUSES = new Set(['waiting', 'pending_approval'])
 const FINAL_STATUSES = new Set(['joined', 'inactive', 'expired', 'full', 'declined', 'cancelled'])
@@ -551,6 +555,8 @@ class GroupLinkService {
         this.store.save()
       }
       if (!existing) {
+        // Full: dropped silently, as a flooded mailbox would; answering requests makes room.
+        if (entry.requests.length >= MAX_PENDING_REQUESTS) return true
         entry.requests.push({
           linkId: record.linkId,
           joinerKey,
@@ -975,6 +981,7 @@ module.exports = {
   GroupLinkRequestError,
   linkNameHint,
   MAX_MEMBERS,
+  MAX_PENDING_REQUESTS,
   RATE_LIMIT,
   RESEND_INTERVAL_MS,
   MAX_SENDS,
