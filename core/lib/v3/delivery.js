@@ -48,6 +48,7 @@ const TICK_MS = 5 * 1000
 const LINK_LINGER_MS = 30 * 1000
 const MAX_PINGS = 50
 const MAX_HOLD_FAILURES = 10
+const MAX_HOLD_RETRY_MS = 5 * 60 * 1000
 
 class Delivery {
   /**
@@ -161,6 +162,7 @@ class Delivery {
       if (!this._active(rec)) continue
       if (rec.sent < rec.length && !rec.checks.length) rec.checks.push({ at: this.now(), length: rec.length })
       if (rec.registered || rec.pending.length) rec.dirty = true
+      rec.retryAt = 0
       this._run(rec)
     }
   }
@@ -323,6 +325,7 @@ class Delivery {
 
   async _syncHold (rec, state, entry) {
     if (!entry || !entry.core.keyPair) return
+    if (rec.retryAt && this.now() < rec.retryAt) return
     if (!rec.pending.length && !rec.registered) {
       rec.dirty = false
       return
@@ -339,8 +342,11 @@ class Delivery {
       await this.client.hold(body)
     } catch (err) {
       rec.failures++
-      // The tick retries. A refusal won't change by itself, so give up on it
-      // after a few tries rather than loop forever.
+      // The tick retries, backing off: each try signs a hold and stamps its
+      // proof of work, which shouldn't run every few seconds while the blind
+      // peer is unreachable. A refusal won't change by itself, so give up on
+      // it after a few tries rather than loop forever.
+      rec.retryAt = this.now() + Math.min(this.tickMs * 2 ** Math.min(rec.failures, 16), MAX_HOLD_RETRY_MS)
       if (BlindPeerClient.refused(err) && rec.failures >= MAX_HOLD_FAILURES) rec.dirty = false
       this.m.emit('warning', err)
       return
@@ -349,6 +355,7 @@ class Delivery {
     rec.start = start
     rec.budget = budget
     rec.failures = 0
+    rec.retryAt = 0
     rec.dirty = false
     rec.registered = rec.pending.length > 0
     this.m.emit('hold', { conversationId: rec.conv, coreKey: rec.core, recipients: rec.pending.slice(), start })

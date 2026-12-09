@@ -267,3 +267,21 @@ test('ack queue: acks that fell due while the tab was closed are spread again, n
   const opened = timers.now - MAX_DELAY_MS
   assert.deepEqual(sent.map(s => s.at - opened).sort((a, b) => a - b), [20000, 250000, 500000])
 })
+
+test('a hold that can\'t reach the blind peer is retried with backoff, not on every tick', async () => {
+  const { Delivery } = require('../lib/v3/delivery')
+  let now = NOW
+  let calls = 0
+  const client = { hold: async () => { calls++; throw new Error('network down') }, heldLength: () => 0 }
+  const messenger = { self: hex(alice.publicKey), identity: alice, emit: () => {} }
+  const delivery = new Delivery({ messenger, client, kv: new MemoryKV(), now: () => now, timers: { setTimeout, clearTimeout, setInterval, clearInterval } })
+  const entry = { core: { keyPair: writer, byteLength: 100 } }
+  const rec = { conv: 'c', core: hex(coreKey), length: 1, known: {}, pending: [hex(bob.publicKey)], registered: false, start: 0, lastSeq: 0, failures: 0, dirty: true }
+  // An hour of 5 s ticks.
+  for (let i = 0; i < 720; i++) {
+    await delivery._syncHold(rec, {}, entry)
+    now += 5000
+  }
+  assert.ok(calls >= 10 && calls <= 25, 'tried ' + calls + ' times')
+  assert.equal(rec.dirty, true, 'still wants to hold')
+})
