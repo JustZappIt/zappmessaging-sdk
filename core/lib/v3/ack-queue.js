@@ -11,7 +11,8 @@
  * - A failed send (network, Nym) is retried after a fresh random delay, up to
  *   MAX_ATTEMPTS times. A refusal (4xx: the token isn't held, or the core was
  *   purged) drops the entry.
- * - The queue is persisted, so a closed tab still acks when it reopens.
+ * - The queue is persisted, so a closed tab still acks when it reopens, each
+ *   overdue ack after a fresh delay.
  *
  * What the jitter does not hide is in plan b2 point 8: the blind peer sees
  * which session key pulled which cores, which catch-up.js limits by using a
@@ -56,9 +57,12 @@ class AckQueue {
 
   async ready () {
     const saved = (await this.kv.get(KV_KEY)) || []
+    const now = this.now()
     for (const e of saved) {
       if (this.entries.has(e.core)) continue
-      this.entries.set(e.core, { ...e })
+      // Acks that fell due while the tab was closed get fresh delays, or they
+      // would all go out together the moment it reopens.
+      this.entries.set(e.core, { ...e, dueAt: e.dueAt > now ? e.dueAt : now + this.delay() })
       this._arm(e.core)
     }
   }

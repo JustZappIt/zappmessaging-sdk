@@ -247,3 +247,23 @@ test('a held core that grows past its declared budget gets a new hold with a lar
   assert.equal(posted.length, 2)
   assert.equal(posted[1].budget, 2 * hold.BUDGET_UNIT)
 })
+
+test('ack queue: acks that fell due while the tab was closed are spread again, not sent together on reopen', async () => {
+  const timers = fakeTimers()
+  const sent = []
+  const client = { ack: async (body) => { sent.push({ core: body.core, at: timers.now }) } }
+  const kv = new MemoryKV()
+  const first = new AckQueue({ client, kv, now: () => timers.now, timers, delay: () => 1000 })
+  for (let i = 1; i <= 3; i++) await first.enqueue(b4a.alloc(32, i), 1, crypto.randomBytes(32))
+  first.close()
+  timers.list = []
+  timers.now += 60 * 60 * 1000 // reopened an hour later
+
+  const delays = [500000, 20000, 250000]
+  const again = new AckQueue({ client, kv, now: () => timers.now, timers, delay: () => delays.shift() })
+  await again.ready()
+  await timers.advance(MAX_DELAY_MS)
+  assert.equal(sent.length, 3)
+  const opened = timers.now - MAX_DELAY_MS
+  assert.deepEqual(sent.map(s => s.at - opened).sort((a, b) => a - b), [20000, 250000, 500000])
+})
