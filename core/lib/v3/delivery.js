@@ -229,10 +229,13 @@ class Delivery {
       // An earlier core of ours (a rotation or a re-key). Claims only speak of
       // current cores, so read a connected recipient's replication of this
       // core directly. One we aren't connected to counts as done with it once
-      // its own fresh claim lists our successor (same roster): it can only
-      // have learned that from this core's next-core record, or, after a
-      // re-key, from the owner. Without this every earlier core went to the
-      // blind peer with every recipient's token, and its record never ended.
+      // its own fresh claim lists our successor (same roster): it learned
+      // that from this core's next-core record, from our `cores` frame on a
+      // connection this core replicated over too, or, after a re-key, from
+      // the owner. Only that last can run ahead of this core's final blocks
+      // (those within 30 s of the switch), until it is connected to us.
+      // Without this every earlier core went to the blind peer with every
+      // recipient's token, and its record never ended.
       const entry = this.m.sync.entry(rec.core)
       const peers = this.m.sessions.get(rec.conv)?.peers
       for (const r of recipients) {
