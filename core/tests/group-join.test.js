@@ -13,7 +13,7 @@ const b4a = require('b4a')
 const sodium = require('sodium-universal')
 const { encryptInvite, drainInvites } = require('../lib/invite-mailbox')
 const { GroupLinkStore } = require('../lib/group-link-store')
-const { GroupLinkService, RATE_LIMIT, RESEND_INTERVAL_MS, JOINER_TTL_MS, FINISHED_KEEP_MS } = require('../lib/group-link-service')
+const { GroupLinkService, RATE_LIMIT, RESEND_INTERVAL_MS, JOINER_TTL_MS, FINISHED_KEEP_MS, MAX_PENDING_REQUESTS } = require('../lib/group-link-service')
 const gl = require('../lib/group-link')
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'group-join-'))
@@ -285,6 +285,22 @@ test('approval mode holds requests for the owner, who can approve', async () => 
   assert.deepStrictEqual(await owner.service.approve(groupId, joiner.key), { status: 'admitted' })
   assert.strictEqual(joiner.store.joinerRecord(linkId).status, 'joined')
   assert.strictEqual(owner.service.listRequests(groupId).length, 0)
+})
+
+test('a flood of requests cannot grow the approval list without bound', async () => {
+  const { w, owner, groupId, info } = await setup({ linkOptions: { approval: 'owner' } })
+  for (let i = 0; i < MAX_PENDING_REQUESTS + 5; i++) await new Node(w, 'F' + i).service.join(info.link)
+  await owner.service.drainOwnerMailboxes()
+  assert.strictEqual(owner.service.listRequests(groupId).length, MAX_PENDING_REQUESTS)
+  assert.strictEqual(owner.eventsOf('group_link.request_received').length, MAX_PENDING_REQUESTS)
+  assert.strictEqual(w.mailbox.count(hex(gl.parseLink(info.link).rendezvousPublicKey)), 0, 'the excess is finished with, not retried')
+
+  // Answering one makes room for the next.
+  await owner.service.decline(groupId, owner.service.listRequests(groupId)[0].joinerKey)
+  const late = new Node(w, 'Late')
+  await late.service.join(info.link)
+  await owner.service.drainOwnerMailboxes()
+  assert.ok(owner.service.listRequests(groupId).some(r => r.joinerKey === late.key))
 })
 
 test('an approval whose invite was lost is recovered when the joiner asks again', async () => {

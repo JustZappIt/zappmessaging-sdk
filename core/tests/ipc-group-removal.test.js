@@ -189,6 +189,21 @@ test('a new secret no transport took is kept on disk and sent at the next start'
   assert.deepStrictEqual(h.handler.groupLinks.store.pendingRekey('g1'), { [BEN]: G0 })
 })
 
+test('someone let back in waits only for secrets newer than the one they came back on', async () => {
+  const h = harness({ conversation: ownerGroup() })
+  h.handler.groupLinks.store.setMemberCaps('g1', BEN, ['group_admin_v1'])
+  h.handler.p2pManager.sendInvite = async () => false
+  await h.handler.routeMessage('conversation.remove_member', { conversationId: 'g1', publicKey: CAL })
+  // Ben never confirmed that secret, and is removed while still waiting.
+  await h.handler.routeMessage('conversation.remove_member', { conversationId: 'g1', publicKey: BEN })
+  const rejoinedOn = h.conv.groupId
+  await h.handler.routeMessage('conversation.add_member', { conversationId: 'g1', publicKey: BEN, displayName: 'Ben' })
+  assert.ok(!h.handler.groupLinks.store.pendingRekey('g1')[BEN], 'his new conversation starts on the current secret')
+
+  await h.handler.routeMessage('conversation.remove_member', { conversationId: 'g1', publicKey: ANA })
+  assert.strictEqual(h.handler.groupLinks.store.pendingRekey('g1')[BEN], rejoinedOn, 'the next secret names the one he has')
+})
+
 test('members are recorded as waiting before the group changes secret', async () => {
   const h = harness({ conversation: ownerGroup() })
   h.handler.groupLinks.store.setMemberCaps('g1', ANA, ['group_admin_v1'])
@@ -380,6 +395,38 @@ test('the receiver drops rows for a removed group, accepts earlier topics, and r
   conv.removedAt = Date.now()
   await receive('g1', BEN, message('after-removal', 'b1'.repeat(32)), { replicated: true })
   assert.ok(!stored.includes('after-removal'))
+})
+
+test('membership changes from before a new secret are not replayed over later ones', async () => {
+  const G1 = 'b1'.repeat(32)
+  // Ana caught up after Cal was removed and then let back in: the rekey's
+  // list and the add on the new core both have Cal.
+  const conv = { id: 'g1', type: 'group', groupId: G1, pastGroupIds: [{ groupId: G0, epoch: 0 }], creatorKey: OWNER, participantIds: [OWNER, BEN, CAL] }
+  const applied = []
+  const chatStore = {
+    conversations: new Map([['g1', conv]]),
+    async getConversation (id) { return this.conversations.get(id) || null },
+    hasLeftConversation () { return false },
+    isPeerAuthorized (id, peer) { return conv.participantIds.includes(peer) },
+    hasAppliedControl () { return false },
+    markControlApplied () {}
+  }
+  const receive = createPeerReceiver(() => ({
+    chatStore,
+    identity: { publicKeyHex: ANA },
+    ipcHandler: { handlePeerControl: async (record) => applied.push([record.type, record.removedKey || record.newMemberKey]) },
+    processReceipt: async () => {},
+    onMessage: () => {}
+  }))
+  const control = (type, groupId, fields) => ({ id: type + groupId.slice(0, 2), type, groupTopicHex: topic(groupId), ...fields })
+  // The owner's retiring core, read late.
+  await receive('g1', OWNER, control('group_member_removed', G0, { removedKey: CAL }), { replicated: true })
+  await receive('g1', OWNER, control('group_member_added', G0, { newMemberKey: BEN, updatedParticipants: [OWNER, BEN, CAL] }), { replicated: true })
+  assert.deepStrictEqual(applied, [])
+  // The same controls under the current secret still apply.
+  await receive('g1', OWNER, control('group_member_removed', G1, { removedKey: CAL }), { replicated: true })
+  await receive('g1', OWNER, control('group_renamed', G0, { newName: 'Old' }), { replicated: true })
+  assert.deepStrictEqual(applied, [['group_member_removed', CAL], ['group_renamed', undefined]])
 })
 
 test('new record fields are validated', () => {
