@@ -218,6 +218,9 @@ class State {
     } catch (err) {
       throw idb.mapError(this.lost || err, 'read')
     }
+    // A close while the read was in flight has wiped the keys: report that as
+    // closed, not as a record that does not open.
+    this.assertUsable()
 
     for (let j = 0; j < missing.length; j++) {
       const rid = rids[missing[j]]

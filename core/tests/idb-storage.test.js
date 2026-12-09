@@ -363,6 +363,14 @@ test('closed sessions and missing IndexedDB fail clearly', async () => {
   await db.close()
   assert.throws(() => db.write(), /closed/)
   await assert.rejects(new IdbStorage('x', { key: testKey(), indexedDB: null }).ready(), { code: 'STORAGE_UNAVAILABLE' })
+
+  // A read still in flight when the store closes reports CLOSED, not CORRUPT.
+  const racing = open(newFactory(), 'db', testKey(), { cacheBytes: 0 })
+  await racing.put(B('a'), B('1'))
+  const pending = racing.get(B('a'))
+  const closing = racing.close()
+  await assert.rejects(pending, { code: 'STORAGE_CLOSED' })
+  await closing
 })
 
 test('a second open of the same database is refused while the first is open', async () => {
