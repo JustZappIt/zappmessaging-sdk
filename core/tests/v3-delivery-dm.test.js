@@ -199,3 +199,25 @@ test('Sent when the hold starts past block 0: the blind peer stores only from st
   assert.equal(await h.blind.storedBlocks(sent.coreKey), 1)
   assert.deepEqual(a.messenger.sending(), [])
 })
+
+test('while a recipient stays away: no fresh link every linger period, and no new hold on restart', async (t) => {
+  const h = await createHarness({ blindPeer: true })
+  t.after(() => h.teardown())
+  const { a, b, conv } = await dmPair(h)
+  await b.stop()
+  a.messenger.view(conv).now = () => Date.now() + 31 * 1000
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  const sent = await a.messenger.send(conv, { text: 'x' })
+  await until(() => a.messenger.deliveryState(sent.coreKey, sent.seq) === 'sent', { what: 'Sent' })
+  const links = h.blind.links.length
+  // Many link-linger periods (compressed): the idle link closes and stays closed.
+  await new Promise(resolve => setTimeout(resolve, 4000))
+  assert.equal(h.blind.links.length, links, 'no fresh link per linger period')
+  assert.equal(h.blind.log.adds.length, 1)
+
+  const holds = h.blind.log.holds.length
+  const a2 = await restart(h, a)
+  await new Promise(resolve => setTimeout(resolve, 2500))
+  assert.equal(h.blind.log.holds.length, holds, 'the accepted hold is not re-sent')
+  assert.equal(a2.messenger.deliveryState(sent.coreKey, sent.seq), 'sent')
+})

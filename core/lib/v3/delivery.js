@@ -161,7 +161,9 @@ class Delivery {
     for (const rec of this.records.values()) {
       if (!this._active(rec)) continue
       if (rec.sent < rec.length && !rec.checks.length) rec.checks.push({ at: this.now(), length: rec.length })
-      if (rec.registered || rec.pending.length) rec.dirty = true
+      // A hold the blind peer accepted stays there; one that didn't go out
+      // is still marked dirty. Re-sending it would re-list tokens that have
+      // acked since, and bring back a core the blind peer already purged.
       rec.retryAt = 0
       this._run(rec)
     }
@@ -293,7 +295,9 @@ class Delivery {
     // refuses blocks beyond it, so declare a larger one.
     if (rec.registered && entry && budgetFor(entry.core.byteLength) > (rec.budget || 0)) rec.dirty = true
     if (rec.dirty && this.client) await this._syncHold(rec, state, entry)
-    else if (rec.registered && entry && this.client) await this._upload(rec, entry)
+    // Only while the blind peer lacks blocks: an idle link closes after
+    // linkLingerMs, and reopening it on every tick churned fresh links.
+    else if (rec.registered && entry && this.client && rec.sent < rec.length) await this._upload(rec, entry)
 
     await this._save(rec)
     if (changed) {
