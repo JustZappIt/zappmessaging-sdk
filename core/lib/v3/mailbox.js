@@ -42,7 +42,10 @@ const { mailboxRecipientTag, toKey, requireIdentity } = require('./kdf')
 const VERSION = 3
 const DEPOSIT_PREFIX = b4a.from('zapp-mailbox:v3')
 const AUTH_PREFIX = b4a.from('zapp-mailbox-auth:v3')
-const MAX_BOX_BYTES = 16 * 1024
+// The largest payload is a group invite for 100 members, each with a name
+// and a core binding: about 58 KB, and up to 90 KB if every name is control
+// characters that JSON escapes six-fold. M7's server must accept this size.
+const MAX_BOX_BYTES = 96 * 1024
 const MAX_DRAIN_PAGES = 8
 const PATHS = Object.freeze({ PUT: 'v3/put', LIST: 'v3/list', ACK: 'v3/ack' })
 

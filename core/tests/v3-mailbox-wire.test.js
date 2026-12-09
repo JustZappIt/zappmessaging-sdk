@@ -12,6 +12,8 @@ const { PushCaps } = require('../lib/v3/push-caps')
 const { MemoryKV } = require('../lib/v3/memory-kv')
 const { createAuthRequest: createV1AuthRequest } = require('../lib/invite-mailbox')
 const { FakeMailboxServer } = require('./helpers/v3-mailbox-server')
+const records = require('../lib/v3/records')
+const { validateInvite, MAX_GROUP_MEMBERS } = require('../lib/v3/invites')
 
 const kp = (n) => crypto.keyPair(b4a.alloc(32, n))
 const hex = (k) => b4a.toString(k.publicKey, 'hex')
@@ -27,6 +29,20 @@ test('a sealed envelope opens only for its recipient and names its sender', () =
   assert.equal(opened.sender, hex(alice))
   assert.deepEqual(opened.payload, { v: 3, t: 'dm-invite', ts: 1 })
   assert.throws(() => mb.openEnvelope(eve, box), /not sealed/)
+})
+
+test('an invite to a full group, with the longest names, fits in one envelope', () => {
+  const ctx = b4a.alloc(32, 1)
+  const worst = '\u0001'.repeat(64) // JSON escapes each to six bytes
+  const members = []
+  for (let i = 0; i < MAX_GROUP_MEMBERS; i++) {
+    const id = crypto.keyPair()
+    members.push({ identity: hex(id), name: worst, core: records.signCoreBinding(id, ctx, crypto.keyPair()) })
+  }
+  const invite = { v: 3, t: 'group-invite', ts: 1, groupId: 'ab'.repeat(32), name: worst, owner: members[0].identity, members }
+  const box = mb.sealEnvelope(alice, hex(bob), invite)
+  assert.ok(box.byteLength <= mb.MAX_BOX_BYTES)
+  assert.equal(validateInvite(mb.openEnvelope(bob, box).payload).members.length, MAX_GROUP_MEMBERS)
 })
 
 test('a signed payload cannot be re-sent to someone else in the sender\'s name', () => {
