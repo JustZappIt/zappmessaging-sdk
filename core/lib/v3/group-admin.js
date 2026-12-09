@@ -247,7 +247,11 @@ class GroupAdmin {
   }
 
   _rekeyPayload (state, member) {
-    const since = state.members.get(member)?.since || 0
+    // Earlier epochs a member was there for, so it can still read them. An
+    // invitee that hasn't joined was there for none: it already holds the
+    // secret its invite carried, and must not learn older ones, which would
+    // open history from before a removal it was never part of.
+    const since = state.isMember(member) ? state.members.get(member).since || 0 : Infinity
     const members = this._memberList(state)
     // An invitee that hasn't joined is listed too, so it knows it is meant.
     if (!state.isMember(member)) members.push({ identity: member, name: '', core: null })

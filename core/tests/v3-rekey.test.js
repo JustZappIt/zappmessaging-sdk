@@ -329,3 +329,27 @@ test('a re-key the mailbox accepted is not deposited again while the member is a
   await a2.messenger.drainMailbox()
   assert.equal(epochOf(a2, conv), 1)
 })
+
+test('an invitee that hasn\'t joined gets no earlier epoch\'s secret in a re-key', async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  const owner = await h.createPeer()
+  const a = await h.createPeer()
+  const b = await h.createPeer()
+  const m = await h.createPeer()
+  const conv = await formGroup(owner, [a, b, m])
+  await owner.messenger.removeFromGroup(conv, m.hex) // epoch 1
+  const c = await h.createPeer()
+  await owner.messenger.inviteToGroup(conv, c.hex) // invited under epoch 1
+  await owner.messenger.removeFromGroup(conv, b.hex) // epoch 2
+  const state = owner.messenger.conversation(conv)
+  assert.deepEqual(state.past.map(p => p.epoch), [1, 0])
+  assert.deepEqual(owner.messenger.groups._rekeyPayload(state, c.hex).past, [], 'c never ran an earlier epoch')
+  assert.deepEqual(owner.messenger.groups._rekeyPayload(state, a.hex).past.map(p => p.epoch), [1, 0], 'a was there for both')
+
+  // c reads its epoch-1 invite and the epoch-2 re-key, and knows nothing older.
+  await c.messenger.drainMailbox()
+  const cState = c.messenger.conversation(conv)
+  assert.equal(cState.epoch, 2)
+  assert.deepEqual(cState.past.map(p => p.epoch), [1])
+})
