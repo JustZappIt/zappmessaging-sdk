@@ -17,6 +17,8 @@ const { attachBlindRelay } = require('./blind-relay')
 const { attachInviteMailbox, DEFAULTS } = require('./invite-mailbox')
 const { attachMediaRetention, DEFAULTS: RETENTION } = require('./media-retention')
 const { inertWakeup, assertWakeupOff } = require('./inert-wakeup')
+const { attachBlindApi } = require('./blind-api')
+const blindApiConfig = require('./blind-api/config')
 
 const SCALE = { b: 1, kb: 1000, mb: 1000 ** 2, gb: 1000 ** 3, tb: 1000 ** 4 }
 const DEFAULT_DHT_PORT = 49737
@@ -81,19 +83,30 @@ async function main () {
     minIntervalMs: integer(process.env.MEDIA_RETENTION_MIN_INTERVAL_MS, RETENTION.minIntervalMs),
     log: message => console.error(message)
   })
+  // The v3 API's registration gate must be in place before listen().
+  const apiOptions = blindApiConfig.fromEnv(process.env)
+  const blindApi = await attachBlindApi(blindPeer, {
+    ...apiOptions,
+    directory: apiOptions.directory || path.resolve(storage, 'blind-api'),
+    log: message => console.error(message)
+  })
+  await blindApi.listenHttp()
 
   await blindPeer.listen()
 
-  console.log('Blind peer + connection relay + invite mailbox + media retention listening')
+  console.log('Blind peer + connection relay + invite mailbox + media retention + v3 API listening')
   console.log('Public key: ' + HypercoreId.encode(blindPeer.publicKey))
   console.log('Local address: ' + JSON.stringify(blindPeer.swarm.dht.localAddress()))
   const bound = mailbox.httpAddress()
   console.log('Invite mailbox HTTP: http://' + httpHost + ':' + (bound ? bound.port : httpPort))
+  const api = blindApi.httpAddress()
+  console.log('Blind-peer API HTTP: http://' + api.address + ':' + api.port)
 
   let closing = false
   const close = async () => {
     if (closing) return
     closing = true
+    await blindApi.close()
     await retention.close()
     await mailbox.close()
     await relay.close()

@@ -30,12 +30,16 @@ const { AddCoreEncoding } = fromServer('blind-peer-encodings')
 
 /**
  * @param {object} t node:test context (teardown is registered on it)
- * @param {object} [opts] API config overrides (powBits defaults to 4 here)
+ * @param {object} [opts]
+ * @param {object} [opts.api] API config overrides (powBits defaults to 4 here)
+ * @param {Function} [opts.beforeAttach] runs on the bare blind peer first
  */
 async function startRealBlindPeer (t, opts = {}) {
   const network = opts.network || new Network()
   if (!opts.network) t.after(() => network.destroy())
   const blindPeer = await startBlindPeer(t, network, createBlindPeer, opts.blindPeer || {})
+  // What was on the blind peer before M8 was deployed.
+  if (opts.beforeAttach) await opts.beforeAttach({ network, blindPeer })
   // Real time plus `offset`: tests move the server's clock forward.
   const clock = { offset: 0, now: () => Date.now() + clock.offset }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapp-blind-api-'))
