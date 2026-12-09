@@ -87,7 +87,7 @@ test('the proof-of-work stamp seam is attached to deposits', async () => {
 
 test('every channel message round-trips and its bounds hold', () => {
   const claim = { identity: alice.publicKey, ts: 1765281600000, rosterHash: b4a.alloc(32, 7), lengths: [0, 1, 4294967295], sig: b4a.alloc(64, 9), hops: 2 }
-  const binding = { key: 'ab'.repeat(32), sig: 'cd'.repeat(64) }
+  const binding = { key: 'ab'.repeat(32), sig: 'cd'.repeat(64), signer: 'ef'.repeat(32), proof: '01'.repeat(64) }
   const samples = {
     claims: [claim],
     cores: { current: binding, previous: [binding] },

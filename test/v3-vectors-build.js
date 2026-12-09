@@ -30,6 +30,7 @@ const INPUTS = Object.freeze({
   handshakeHash: hex(fill(64, 0x42)),
   helloNonce: hex(fill(24, 0x07)),
   coreKey: hex(fill(32, 0x64)),
+  coreSeed: hex(fill(32, 0x65)),
   authNonce: hex(fill(16, 0x05)),
   claimLengths: [3, 0],
   mailboxPayload: { v: 3, t: 'vector', ts: 1796817600000, text: 'sealed to bob' }
@@ -64,7 +65,8 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
     nonce: b4a.from(INPUTS.helloNonce, 'hex')
   })
 
-  const binding = records.signCoreBinding(alice, dmCtx, b4a.from(INPUTS.coreKey, 'hex'))
+  // Alice's writer core: its key pair comes from coreSeed, its key is Hypercore.key(signer).
+  const binding = records.signCoreBinding(alice, dmCtx, crypto.keyPair(b4a.from(INPUTS.coreSeed, 'hex')))
   const state = new ConversationState({ id: directConversationId(aliceHex, bobHex), kind: 'dm', secret: dmSecret, self: aliceHex, peer: bobHex })
   state.setCore(aliceHex, binding)
   const rosterHash = state.rosterHash()

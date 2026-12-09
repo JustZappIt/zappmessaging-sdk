@@ -7,7 +7,7 @@
  * are sent by index, in this order:
  *
  *   0 claims        [claim]                 presence/have gossip (claims.js)
- *   1 cores         {current, previous[]}   the sender's own core bindings
+ *   1 cores         {current, previous[]}   the sender's own core bindings (records.js)
  *   2 picks         bool                    "you are one of my neighbours"
  *   3 historyKeys   [fixed32]               `__history_keys`: v2 core keys (H4 swap)
  *   4 pushCap       {token, expiresAt}      a push capability the sender issues
@@ -125,15 +125,21 @@ const binding = {
   preencode (state, b) {
     c.fixed32.preencode(state, b4a.from(b.key, 'hex'))
     c.fixed64.preencode(state, b4a.from(b.sig, 'hex'))
+    c.fixed32.preencode(state, b4a.from(b.signer, 'hex'))
+    c.fixed64.preencode(state, b4a.from(b.proof, 'hex'))
   },
   encode (state, b) {
     c.fixed32.encode(state, b4a.from(b.key, 'hex'))
     c.fixed64.encode(state, b4a.from(b.sig, 'hex'))
+    c.fixed32.encode(state, b4a.from(b.signer, 'hex'))
+    c.fixed64.encode(state, b4a.from(b.proof, 'hex'))
   },
   decode (state) {
     return {
       key: b4a.toString(c.fixed32.decode(state), 'hex'),
-      sig: b4a.toString(c.fixed64.decode(state), 'hex')
+      sig: b4a.toString(c.fixed64.decode(state), 'hex'),
+      signer: b4a.toString(c.fixed32.decode(state), 'hex'),
+      proof: b4a.toString(c.fixed64.decode(state), 'hex')
     }
   }
 }

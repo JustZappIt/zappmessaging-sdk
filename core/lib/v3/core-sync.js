@@ -71,7 +71,9 @@ class CoreSync {
     const entry = this._track(state, key, core, this.self, true)
     const me = state.members.get(this.self)
     if (!me || !me.current || me.current.key !== key) {
-      state.setCore(this.self, signCoreBinding(this.identity, state.ctx, core.key))
+      const binding = signCoreBinding(this.identity, state.ctx, core.keyPair)
+      if (binding.key !== key) throw new Error('v3: writer core is not a quorum-1 ed25519 core')
+      state.setCore(this.self, binding)
     }
     return entry
   }
@@ -161,7 +163,7 @@ class CoreSync {
     const old = this.writer(state)
     state.rotation = { index: state.rotation.index + 1, startedAt: this.now() }
     const next = await this.ensureWriter(state)
-    const binding = signCoreBinding(this.identity, state.ctx, next.core.key)
+    const binding = signCoreBinding(this.identity, state.ctx, next.core.keyPair)
     if (old) await old.core.append(encodeRecord({ v: 3, t: TYPES.NEXT_CORE, ts: this.now(), core: binding }))
     return { binding, old: old ? old.key : null }
   }

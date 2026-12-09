@@ -89,7 +89,7 @@ test('a next-core record pointing at a core the writer did not sign is ignored',
 
   // Alice's core carries a next-core binding signed by someone else.
   const state = a.conversation(conv)
-  const forged = records.signCoreBinding(mallory, state.ctx, b4a.alloc(32, 5))
+  const forged = records.signCoreBinding(mallory, state.ctx, crypto.keyPair(b4a.alloc(32, 5)))
   await a.sync.append(state, { v: 3, t: 'next-core', ts: Date.now(), core: forged })
   await a.send(conv, { n: 1 })
 
