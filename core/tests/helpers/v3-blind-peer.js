@@ -11,7 +11,7 @@
  * - `ack`: only with a token whose hash the current hold lists; acked
  *   prefixes are cleared, and a core every recipient acked is purged.
  * - `addCore`: only after a valid hold, and blocks beyond the declared
- *   budget are refused.
+ *   budget are refused. Blocks are stored from the current hold's `start`.
  * - Links are NoiseSecretStreams under the client's key, so the client sees
  *   the blind peer's key as the remote key, as with the real one.
  *
@@ -80,6 +80,9 @@ class FakeBlindPeer {
     if (record) for (const t of parsed.tokens) if (record.acks.has(t)) acks.set(t, record.acks.get(t))
     this.records.set(parsed.core, { seq: parsed.seq, start: parsed.start, budget: parsed.budget, tokens: new Set(parsed.tokens), acks })
     this.stubs.delete(parsed.core)
+    // Each hold says where to store from; a later one may start earlier.
+    const core = this.cores.get(parsed.core)
+    if (core) core.download({ start: parsed.start, end: -1 })
     await this._clear(parsed.core)
     return { ok: true }
   }

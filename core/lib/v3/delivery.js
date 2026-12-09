@@ -324,9 +324,10 @@ class Delivery {
       rec.dirty = false
       return
     }
+    // The first block some pending recipient lacks. It moves back when a
+    // recipient that holds less than the others is registered later.
     let start = rec.length
     for (const r of rec.pending) start = Math.min(start, rec.known[r] || 0)
-    start = Math.max(start, rec.start)
     const seq = Math.max(this.now(), rec.lastSeq + 1)
     const tokens = rec.pending.map(r => tokenHash(ackToken(this.m.identity, r, b4a.from(rec.core, 'hex'))))
     const body = signHold(entry.core.keyPair, { seq, ts: this.now(), start, budget: budgetFor(entry.core.byteLength), tokens })

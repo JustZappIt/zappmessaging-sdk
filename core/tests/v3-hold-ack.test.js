@@ -196,3 +196,23 @@ test('ack queue: a network failure is retried after a fresh delay; a refusal or 
   await timers.advance(1000 * (MAX_ATTEMPTS + 2))
   assert.equal(again.pending().length, 0, 'gave up after MAX_ATTEMPTS')
 })
+
+test('hold start: the first block a pending recipient lacks, back to an earlier block when a lagging recipient is registered later', async () => {
+  const { Delivery } = require('../lib/v3/delivery')
+  const posted = []
+  const client = { hold: async (body) => { posted.push(body) } }
+  const messenger = { self: hex(alice.publicKey), identity: alice, emit: () => {} }
+  const delivery = new Delivery({ messenger, client, kv: new MemoryKV(), now: () => NOW, timers: { setTimeout, clearTimeout, setInterval, clearInterval } })
+  delivery._upload = async () => {}
+  const entry = { core: { keyPair: writer, byteLength: 100 } }
+  const carol = crypto.keyPair(b4a.alloc(32, 4))
+  const b = hex(bob.publicKey)
+  const cHex = hex(carol.publicKey)
+  const rec = { conv: 'c', core: hex(coreKey), length: 5, known: { [b]: 4, [cHex]: 1 }, pending: [b], registered: false, start: 0, lastSeq: 0, failures: 0, dirty: true }
+  await delivery._syncHold(rec, {}, entry)
+  assert.equal(posted[0].start, 4)
+  rec.pending.push(cHex) // carol was online but behind, and is registered later
+  rec.dirty = true
+  await delivery._syncHold(rec, {}, entry)
+  assert.equal(posted[1].start, 1, 'the blind peer must fetch what carol lacks')
+})
