@@ -16,12 +16,19 @@ module.exports = {
   invites: require('./invites'),
   mailbox: require('./mailbox'),
   wire: require('./wire'),
+  hold: require('./hold'),
+  ackTokens: require('./ack-tokens'),
   ...require('./conversation-state'),
   ...require('./presence-view'),
   ...require('./neighbours'),
   ...require('./session'),
   ...require('./core-sync'),
   ...require('./push-caps'),
+  ...require('./blind-peer-client'),
+  ...require('./ack-queue'),
+  ...require('./delivery'),
+  ...require('./catch-up'),
+  ...require('./group-admin'),
   ...require('./memory-kv')
 }
 

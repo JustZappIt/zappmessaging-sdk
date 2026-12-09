@@ -15,12 +15,23 @@ const crypto = require('hypercore-crypto')
 const b4a = require('b4a')
 const { Messenger, MemoryKV } = require('../../lib/v3')
 const { FakeMailboxServer } = require('./v3-mailbox-server')
+const { FakeBlindPeer } = require('./v3-blind-peer')
 const { sharedDhtSwarmFactory } = require('../../lib/v3/swarm-factory')
 
-async function createHarness ({ size = 3 } = {}) {
+// Delivery timings compressed for tests: the 30 s check, the start-up grace
+// and the ack jitter are the same code paths, only shorter.
+const FAST = Object.freeze({
+  delivery: { checkMs: 1500, resumeDelayMs: 800, tickMs: 200, linkLingerMs: 500 },
+  catchUp: { appearMs: 1500, settleMs: 8000, gapMinMs: 50, gapMaxMs: 300 },
+  rekey: { graceMs: 300, resendMinMs: 1000, resendMaxMs: 4000, retryMs: 500 },
+  ackDelay: () => 50 + Math.floor(Math.random() * 400)
+})
+
+async function createHarness ({ size = 3, blindPeer = false } = {}) {
   const testnet = await createTestnet(size)
   const cleanups = []
   const server = new FakeMailboxServer()
+  const blind = blindPeer ? new FakeBlindPeer() : null
 
   const dirs = new Set()
 
@@ -43,7 +54,9 @@ async function createHarness ({ size = 3 } = {}) {
       now: opts.now,
       timers: opts.timers,
       hooks: opts.hooks,
-      push: opts.push
+      push: opts.push,
+      blindPeer: opts.blindPeer === undefined ? (blind ? blind.transport() : null) : opts.blindPeer,
+      options: opts.options || FAST
     })
     let stopped = false
     const peer = {
@@ -70,10 +83,11 @@ async function createHarness ({ size = 3 } = {}) {
   async function teardown () {
     for (const fn of cleanups.reverse()) await fn().catch(() => {})
     await testnet.destroy()
+    if (blind) await blind.close()
     for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true })
   }
 
-  return { testnet, server, createPeer, teardown }
+  return { testnet, server, blind, createPeer, teardown }
 }
 
 /** Resolve when `fn()` is truthy; reject after `timeout` ms. */
@@ -94,4 +108,4 @@ function inbox (messenger) {
   return messages
 }
 
-module.exports = { createHarness, FakeMailboxServer, until, inbox }
+module.exports = { createHarness, FakeMailboxServer, FakeBlindPeer, FAST, until, inbox }

@@ -44,10 +44,15 @@ class CoreSync {
     this.closed = false
   }
 
-  encryptionKey (state) {
-    return state.kind === 'dm'
-      ? deriveDirectKey(this.identity, state.peer, state.id, 0)
-      : deriveGroupKey(state.groupId, 0)
+  /**
+   * The key a core of `epoch` is encrypted with: v2's keys (plan D8). A
+   * group's key follows its groupId, so each epoch (rekey.js) has its own.
+   * Null for an epoch we no longer know.
+   */
+  encryptionKey (state, epoch = state.epoch) {
+    if (state.kind === 'dm') return deriveDirectKey(this.identity, state.peer, state.id, 0)
+    const groupId = state.groupIdOf(epoch)
+    return groupId ? deriveGroupKey(groupId, 0) : null
   }
 
   writerName (state, index) {
@@ -73,9 +78,27 @@ class CoreSync {
     if (!me || !me.current || me.current.key !== key) {
       const binding = signCoreBinding(this.identity, state.ctx, core.keyPair)
       if (binding.key !== key) throw new Error('v3: writer core is not a quorum-1 ed25519 core')
-      state.setCore(this.self, binding)
+      if (state.setCore(this.self, binding) !== 'new') throw new Error('v3: writer core binding refused')
     }
     return entry
+  }
+
+  /**
+   * Reopen one of our earlier writer cores (rotation `index`, under `epoch`'s
+   * key), e.g. to finish uploading it after a restart. Null if it's gone.
+   */
+  async openWriter (state, index, epoch) {
+    if (this.closed) return null
+    const encryptionKey = this.encryptionKey(state, epoch)
+    if (!encryptionKey) return null
+    const core = this.store.get({ name: this.writerName(state, index), encryption: { key: encryptionKey }, valueEncoding: 'json' })
+    await core.ready()
+    return this._track(state, b4a.toString(core.key, 'hex'), core, this.self, true)
+  }
+
+  /** The tracked entry of a core key, or null. */
+  entry (keyHex) {
+    return this.cores.get(keyHex) || null
   }
 
   writer (state) {
@@ -96,9 +119,12 @@ class CoreSync {
     if (this.closed) return null
     const existing = this.cores.get(keyHex)
     if (existing) return existing
+    const epoch = state.coreEpoch(keyHex)
+    const encryptionKey = this.encryptionKey(state, epoch === null ? state.epoch : epoch)
+    if (!encryptionKey) return null
     const core = this.store.get({
       key: b4a.from(keyHex, 'hex'),
-      encryption: { key: this.encryptionKey(state) },
+      encryption: { key: encryptionKey },
       valueEncoding: 'json'
     })
     await core.ready()
@@ -113,7 +139,7 @@ class CoreSync {
     core.on('append', () => this._drain(entry))
     core.on('download', () => {
       this._drain(entry)
-      this.onProgress(state)
+      this.onProgress(state, entry)
     })
     this._drain(entry)
     return entry
@@ -154,18 +180,26 @@ class CoreSync {
   }
 
   /**
-   * Start a new writer core (every 30 days, or at a group re-key): the old
-   * core ends with a `next-core` record pointing at the new one, so members
-   * reading the old core follow the chain, even from the blind peer while we
-   * are offline (plan b2 point 5).
+   * Start a new writer core (every 30 days): the old core ends with a
+   * `next-core` record pointing at the new one, so members reading the old
+   * core follow the chain, even from the blind peer while we are offline
+   * (plan b2 point 5).
+   *
+   * With `link: false` (a group re-key, rekey.js) the old core gets no
+   * `next-core`: the old core is readable by the member who was just removed,
+   * and the new core's key must never reach it.
    */
-  async rotate (state) {
+  async rotate (state, { link = true } = {}) {
     const old = this.writer(state)
     state.rotation = { index: state.rotation.index + 1, startedAt: this.now() }
     const next = await this.ensureWriter(state)
     const binding = signCoreBinding(this.identity, state.ctx, next.core.keyPair)
-    if (old) await old.core.append(encodeRecord({ v: 3, t: TYPES.NEXT_CORE, ts: this.now(), core: binding }))
-    return { binding, old: old ? old.key : null }
+    let appended = null
+    if (old && link) {
+      const { length } = await old.core.append(encodeRecord({ v: 3, t: TYPES.NEXT_CORE, ts: this.now(), core: binding }))
+      appended = { coreKey: old.key, length }
+    }
+    return { binding, old: old ? old.key : null, appended }
   }
 
   async _drain (entry) {

@@ -291,7 +291,7 @@ class ConversationSession extends EventEmitter {
     this.timers.clearTimeout(this._gossipSoon)
     this._gossipSoon = null
     this.view.prune()
-    this.view.own(this.lengths())
+    this.view.own(this.lengths(), [...this.peers.keys()])
     for (const peer of this.peers.values()) {
       const changes = this.view.changesFor(peer.identity)
       if (changes.length > 0) peer.send('claims', changes)

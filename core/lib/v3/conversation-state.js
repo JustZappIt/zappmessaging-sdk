@@ -18,13 +18,23 @@
  * Each member has a `current` core and a short list of `previous` cores
  * (core rotation, plan b2 point 5). Every core is a signed binding
  * (records.js), verified here before it's accepted.
+ *
+ * Epochs (groups only). A re-key after a removal (rekey.js) gives the group a
+ * new secret: new groupId, ctx, topics and encryption key, epoch + 1. The
+ * local conversation id stays the same. The last few groupIds are kept in
+ * `past`, so cores of earlier epochs are still verified (their bindings sign
+ * over that epoch's ctx) and read (with that epoch's key). Each stored binding
+ * carries the epoch it verified under. A current core always belongs to the
+ * current epoch: at a switch every current core becomes previous, and a core
+ * of an older epoch is only ever kept as history.
  */
 
 const b4a = require('b4a')
-const { conversationContext, hash, writeUintBE } = require('./kdf')
+const { conversationContext, groupSecret, hash, writeUintBE } = require('./kdf')
 const { verifyCoreBinding, normalizeBinding } = require('./records')
 
 const MAX_PREVIOUS_CORES = 4
+const MAX_PAST_EPOCHS = 4
 const ROSTER_PREFIX = 'zapp-roster:v3'
 const ZERO_KEY = b4a.alloc(32)
 const HEX32 = /^[0-9a-f]{64}$/
@@ -60,6 +70,16 @@ class ConversationState {
     this.order = []
     this.pending = new Set()
     this.rotation = { index: 0, startedAt: 0 }
+    this.epoch = 0
+    this.past = [] // [{ epoch, groupId }], newest first
+    this._pastCtx = new Map() // epoch -> ctx
+    this.removed = false // we were removed from this group
+    // Owner only: a removal in progress (rekey.js), and members still to
+    // confirm the current epoch, with their resend schedule.
+    this.removal = null
+    this.rekeyWaiting = {}
+    // Member only: we switched epochs and the owner hasn't had our new core yet.
+    this.joinPending = false
 
     if (kind === 'dm') {
       const other = hex32(peer, 'peer')
@@ -93,7 +113,7 @@ class ConversationState {
       if (name) this.members.get(id).name = name
       return false
     }
-    this.members.set(id, { identity: id, name, current: null, previous: [] })
+    this.members.set(id, { identity: id, name, current: null, previous: [], since: this.epoch })
     this.order.push(id)
     this.order.sort()
     return true
@@ -112,24 +132,56 @@ class ConversationState {
     if (!this.members.has(id) && id !== this.self) this.pending.add(id)
   }
 
+  /** The ctx of `epoch` if we still know that epoch's secret, else null. */
+  ctxOf (epoch) {
+    if (epoch === this.epoch) return this.ctx
+    if (!this._pastCtx.has(epoch)) {
+      const past = this.past.find(p => p.epoch === epoch)
+      if (!past) return null
+      this._pastCtx.set(epoch, conversationContext(groupSecret(past.groupId)))
+    }
+    return this._pastCtx.get(epoch)
+  }
+
+  /** The groupId of `epoch`, or null. */
+  groupIdOf (epoch) {
+    if (epoch === this.epoch) return this.groupId
+    const past = this.past.find(p => p.epoch === epoch)
+    return past ? past.groupId : null
+  }
+
+  /** The epoch under which `binding` is `identity`'s, newest first; -1 if none. */
+  bindingEpoch (binding, identity) {
+    if (verifyCoreBinding(binding, identity, this.ctx)) return this.epoch
+    for (const p of this.past) {
+      if (verifyCoreBinding(binding, identity, this.ctxOf(p.epoch))) return p.epoch
+    }
+    return -1
+  }
+
   /**
    * Accept `binding` as `identity`'s current core, after checking its
    * signature. A different current core moves the old one into `previous`.
+   * A core of an earlier epoch is only kept as history.
    * Returns 'new' | 'same' | 'previous' (a core we already had as previous,
-   * e.g. an out-of-date announcement) | 'invalid'.
+   * e.g. an out-of-date announcement) | 'history' (an earlier epoch's core,
+   * newly kept as previous) | 'invalid'.
    */
   setCore (identity, binding) {
     const id = hex32(identity, 'identity')
     const member = this.members.get(id)
     const b = normalizeBinding(binding)
-    if (!member || !b || !verifyCoreBinding(b, id, this.ctx)) return 'invalid'
+    if (!member || !b) return 'invalid'
+    const epoch = this.bindingEpoch(b, id)
+    if (epoch < 0) return 'invalid'
     if (member.current && member.current.key === b.key) return 'same'
     if (member.previous.some(p => p.key === b.key)) return 'previous'
+    if (epoch !== this.epoch) return this.addPreviousCore(id, b) ? 'history' : 'previous'
     if (member.current) {
       member.previous.unshift(member.current)
       member.previous.length = Math.min(member.previous.length, MAX_PREVIOUS_CORES)
     }
-    member.current = b
+    member.current = { ...b, epoch }
     return 'new'
   }
 
@@ -138,11 +190,52 @@ class ConversationState {
     const id = hex32(identity, 'identity')
     const member = this.members.get(id)
     const b = normalizeBinding(binding)
-    if (!member || !b || !verifyCoreBinding(b, id, this.ctx)) return false
+    if (!member || !b) return false
+    const epoch = this.bindingEpoch(b, id)
+    if (epoch < 0) return false
     if ((member.current && member.current.key === b.key) || member.previous.some(p => p.key === b.key)) return false
     if (member.previous.length >= MAX_PREVIOUS_CORES) return false
-    member.previous.push(b)
+    member.previous.push({ ...b, epoch })
     return true
+  }
+
+  /** The epoch of a core we know, or null. */
+  coreEpoch (coreKeyHex) {
+    const key = String(coreKeyHex || '').toLowerCase()
+    for (const member of this.members.values()) {
+      if (member.current && member.current.key === key) return member.current.epoch || 0
+      const p = member.previous.find(b => b.key === key)
+      if (p) return p.epoch || 0
+    }
+    return null
+  }
+
+  /**
+   * Move to a new group secret (rekey.js). The old groupId joins `past`; every
+   * current core becomes previous, since none of them belongs to the new
+   * epoch. `skipped` lists epochs between ours and the new one that we never
+   * ran ({epoch, groupId}), so their cores can still be read.
+   */
+  switchEpoch (groupId, epoch, skipped = []) {
+    if (this.kind !== 'group') throw new Error('only groups change epochs')
+    if (!(epoch > this.epoch)) throw new Error('epochs only move forward')
+    const past = [{ epoch: this.epoch, groupId: this.groupId }, ...this.past]
+    for (const s of skipped) {
+      if (s.epoch > this.epoch && s.epoch < epoch && !past.some(p => p.epoch === s.epoch)) past.push({ epoch: s.epoch, groupId: hex32(s.groupId, 'groupId') })
+    }
+    past.sort((a, b) => b.epoch - a.epoch)
+    this.past = past.slice(0, MAX_PAST_EPOCHS)
+    this._pastCtx.clear()
+    this.groupId = hex32(groupId, 'groupId')
+    this.secret = groupSecret(this.groupId)
+    this.ctx = conversationContext(this.secret)
+    this.epoch = epoch
+    for (const member of this.members.values()) {
+      if (!member.current) continue
+      member.previous.unshift(member.current)
+      member.previous.length = Math.min(member.previous.length, MAX_PREVIOUS_CORES)
+      member.current = null
+    }
   }
 
   /** Whose core is this? Returns { identity, current } or null. */
@@ -199,7 +292,13 @@ class ConversationState {
       order: this.order.slice(),
       members: this.order.map(id => this.members.get(id)),
       pending: [...this.pending],
-      rotation: { ...this.rotation }
+      rotation: { ...this.rotation },
+      epoch: this.epoch,
+      past: this.past.map(p => ({ ...p })),
+      removed: this.removed,
+      removal: this.removal ? { ...this.removal } : null,
+      rekeyWaiting: JSON.parse(JSON.stringify(this.rekeyWaiting)),
+      joinPending: this.joinPending
     }
   }
 
@@ -215,14 +314,25 @@ class ConversationState {
       name: json.name,
       peer: kind === 'dm' ? json.order.find(m => m !== json.self) : null
     })
+    state.epoch = json.epoch || 0
+    state.past = (json.past || []).map(p => ({ epoch: p.epoch, groupId: p.groupId }))
+    state.removed = !!json.removed
+    state.removal = json.removal || null
+    state.rekeyWaiting = json.rekeyWaiting || {}
+    state.joinPending = !!json.joinPending
     state.members.clear()
     state.order = []
+    const withEpoch = (b) => {
+      const n = normalizeBinding(b)
+      return n ? { ...n, epoch: b.epoch || 0 } : null
+    }
     for (const m of json.members) {
       state.members.set(m.identity, {
         identity: m.identity,
         name: m.name || '',
-        current: m.current ? normalizeBinding(m.current) : null,
-        previous: (m.previous || []).map(normalizeBinding).filter(Boolean)
+        current: m.current ? withEpoch(m.current) : null,
+        previous: (m.previous || []).map(withEpoch).filter(Boolean),
+        since: m.since || 0
       })
       state.order.push(m.identity)
     }
@@ -232,4 +342,4 @@ class ConversationState {
   }
 }
 
-module.exports = { ConversationState, MAX_PREVIOUS_CORES, hex32 }
+module.exports = { ConversationState, MAX_PREVIOUS_CORES, MAX_PAST_EPOCHS, hex32 }

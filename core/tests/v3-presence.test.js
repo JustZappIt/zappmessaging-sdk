@@ -234,3 +234,59 @@ test('a removed member\'s frames are ignored during its grace window', () => {
   session._onMessage(otherP, 'app', { type: 'x', payload: b4a.alloc(0) })
   assert.deepEqual(frames, ['app', 'app'])
 })
+
+test('reached, second condition: online, and a member its own claim names as a neighbour holds the block', () => {
+  const keys = members(4)
+  const [me, writer, recipient, holder] = keys
+  const hexOf = (k) => b4a.toString(k.publicKey, 'hex')
+  const c = clock()
+  const view = new PresenceView({ state: stateFor(me, keys), identity: me, now: c.now })
+  const order = view.state.order
+  const lengthsWith = (n) => order.map(id => id === hexOf(writer) ? n : 0)
+  const claimOf = (k, n, connected) => new PresenceView({ state: stateFor(k, keys), identity: k, now: c.now }).own(lengthsWith(n), connected.map(hexOf))
+
+  // The holder has 5 blocks of the writer's core; the recipient has none yet.
+  view.ingest([claimOf(holder, 5, [])], hexOf(holder))
+  view.ingest([claimOf(recipient, 0, [])], hexOf(recipient))
+  assert.equal(view.reached(hexOf(recipient), hexOf(writer), 5), false, 'not connected to any holder')
+
+  // Its own claim now says it is connected to the holder.
+  c.t += 1
+  view.ingest([claimOf(recipient, 0, [holder])], hexOf(recipient))
+  assert.ok(view.reached(hexOf(recipient), hexOf(writer), 5))
+  assert.equal(view.holds(hexOf(recipient), hexOf(writer), 5), false, 'reached is not Delivered')
+  assert.equal(view.reached(hexOf(recipient), hexOf(writer), 6), false, 'the holder has only 5')
+
+  // The holder saying it is connected to the recipient doesn't count: only
+  // the recipient names its neighbours.
+  c.t += 1
+  view.ingest([claimOf(recipient, 0, [])], hexOf(recipient))
+  view.ingest([claimOf(holder, 5, [recipient])], hexOf(holder))
+  assert.equal(view.reached(hexOf(recipient), hexOf(writer), 5), false)
+
+  // Connected to the writer itself is enough while the writer is online.
+  c.t += 1
+  view.ingest([claimOf(recipient, 0, [writer])], hexOf(recipient))
+  assert.equal(view.reached(hexOf(recipient), hexOf(writer), 5), false, 'the writer is not online in our view')
+  view.ingest([claimOf(writer, 5, [])], hexOf(writer))
+  assert.ok(view.reached(hexOf(recipient), hexOf(writer), 5))
+
+  // Once the recipient's claim is older than 30 s it is offline: not reached.
+  c.t += 31 * 1000
+  assert.equal(view.reached(hexOf(recipient), hexOf(writer), 5), false)
+})
+
+test('the neighbour bitmap is signed: flipping a bit breaks the claim', () => {
+  const keys = members(9)
+  const [a] = keys
+  const view = new PresenceView({ state: stateFor(a, keys), identity: a, now: () => NOW })
+  const claim = view.own(new Array(9).fill(0), [b4a.toString(keys[8].publicKey, 'hex')])
+  assert.equal(claim.neighbours.byteLength, 2)
+  assert.ok(verifyClaim(claim, view.state.ctx))
+  const flipped = b4a.from(claim.neighbours)
+  flipped[0] ^= 0x40
+  assert.ok(!verifyClaim({ ...claim, neighbours: flipped }, view.state.ctx))
+  const trailing = b4a.from(claim.neighbours)
+  trailing[1] |= 0x01 // beyond the 9 members
+  assert.ok(!verifyClaim({ ...claim, neighbours: trailing }, view.state.ctx))
+})

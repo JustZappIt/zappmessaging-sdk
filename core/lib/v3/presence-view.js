@@ -14,12 +14,13 @@
  *   100) every other member is treated as offline, and claims are no longer
  *   forwarded: only each member's own claim goes to its direct neighbours.
  *
- * M4b reads `absent()`, `isOnline()` and `reached()` to decide fallback
- * registration and push. Nothing here talks to the blind peer.
+ * The delivery engine (delivery.js) reads `absent()`, `isOnline()`,
+ * `reached()` and `holds()` to decide fallback registration, push, and the
+ * sending states. Nothing here talks to the blind peer.
  */
 
 const b4a = require('b4a')
-const { signClaim, verifyClaim } = require('./claims')
+const { signClaim, verifyClaim, neighbourBitmap, hasNeighbour } = require('./claims')
 
 const FRESH_MS = 30 * 1000
 const STALE_MS = 60 * 1000
@@ -58,13 +59,17 @@ class PresenceView {
     for (const sent of this._sent.values()) sent.clear()
   }
 
-  /** Sign and store our own claim over the lengths we hold, in roster order. */
-  own (lengths) {
+  /**
+   * Sign and store our own claim over the lengths we hold, in roster order,
+   * and the members we are connected to right now (identity hexes).
+   */
+  own (lengths, connected = []) {
     const claim = signClaim(this.identity, {
       ctx: this.state.ctx,
       ts: this.now(),
       rosterHash: this.rosterHash,
-      lengths
+      lengths,
+      neighbours: neighbourBitmap(this.state.order, connected)
     })
     this._claims.set(this.self, { claim, receivedAt: this.now(), via: null })
     return claim
@@ -90,7 +95,7 @@ class PresenceView {
       if (existing && (existing.claim.ts > c.ts || (existing.claim.ts === c.ts && existing.claim.hops <= hops))) continue
       if (!verifyClaim(c, this.state.ctx)) continue
       this._claims.set(id, {
-        claim: { identity: c.identity, ts: c.ts, rosterHash: c.rosterHash, lengths: c.lengths.slice(), sig: c.sig, hops },
+        claim: { identity: c.identity, ts: c.ts, rosterHash: c.rosterHash, lengths: c.lengths.slice(), neighbours: c.neighbours, sig: c.sig, hops },
         receivedAt: now,
         via: fromPeer
       })
@@ -150,16 +155,50 @@ class PresenceView {
   }
 
   /**
-   * `identity`'s own fresh claim shows it holds `length` blocks of `writer`'s
-   * current core (plan b2 point 2, first condition). The claim must be over
-   * the same roster, or its lengths mean nothing to us.
+   * How much of `writer`'s current core `identity`'s own fresh claim says it
+   * holds, or -1 when we have no such claim over our roster.
+   */
+  heldBy (identity, writer) {
+    if (!this.isOnline(identity)) return -1
+    const claim = this.claimOf(identity)
+    if (!claim || !b4a.equals(claim.rosterHash, this.rosterHash)) return -1
+    const index = this.state.order.indexOf(String(writer).toLowerCase())
+    return index >= 0 && index < claim.lengths.length ? claim.lengths[index] : -1
+  }
+
+  /**
+   * `identity` holds `length` blocks of `writer`'s current core, by its own
+   * fresh claim (plan b2 point 2, first condition). This is what "Delivered"
+   * reads.
+   */
+  holds (identity, writer, length) {
+    const id = String(identity).toLowerCase()
+    if (id === String(writer).toLowerCase()) return true
+    return this.heldBy(id, writer) >= length
+  }
+
+  /**
+   * `identity` counts as reached for `length` blocks of `writer`'s current
+   * core (plan b2 point 2):
+   * - its own fresh claim shows the blocks; or
+   * - it is online (a fresh claim of its own, over our roster) and a member
+   *   its own claim says it is connected to holds them. That member is the
+   *   writer itself, or shows the blocks in its own fresh claim.
+   * Only `identity`'s claim names its neighbours, so nobody else can talk the
+   * sender out of falling back for it.
    */
   reached (identity, writer, length) {
-    if (!this.isOnline(identity)) return false
-    const claim = this.claimOf(identity)
-    if (!claim || !b4a.equals(claim.rosterHash, this.rosterHash)) return false
-    const index = this.state.order.indexOf(String(writer).toLowerCase())
-    return index >= 0 && index < claim.lengths.length && claim.lengths[index] >= length
+    const id = String(identity).toLowerCase()
+    if (this.holds(id, writer, length)) return true
+    if (!this.isOnline(id)) return false
+    const claim = this.claimOf(id)
+    if (!claim || !b4a.equals(claim.rosterHash, this.rosterHash) || !b4a.isBuffer(claim.neighbours)) return false
+    const writerHex = String(writer).toLowerCase()
+    return this.state.order.some((member, i) => {
+      if (member === id || !hasNeighbour(claim.neighbours, i)) return false
+      if (member === writerHex) return member === this.self || this.isOnline(member)
+      return this.holds(member, writerHex, length)
+    })
   }
 
   /** Members (not us) the sender must treat as offline right now. */

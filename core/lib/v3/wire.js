@@ -90,6 +90,7 @@ function boundedString (max) {
 }
 
 const lengths = boundedArray(c.uint32, MAX_CLAIM_LENGTHS)
+const neighbours = boundedBuffer(Math.ceil(MAX_CLAIM_LENGTHS / 8))
 
 const claim = {
   preencode (state, m) {
@@ -97,6 +98,7 @@ const claim = {
     c.uint.preencode(state, m.ts)
     c.fixed32.preencode(state, m.rosterHash)
     lengths.preencode(state, m.lengths)
+    neighbours.preencode(state, m.neighbours)
     c.fixed64.preencode(state, m.sig)
     c.uint.preencode(state, m.hops)
   },
@@ -105,6 +107,7 @@ const claim = {
     c.uint.encode(state, m.ts)
     c.fixed32.encode(state, m.rosterHash)
     lengths.encode(state, m.lengths)
+    neighbours.encode(state, m.neighbours)
     c.fixed64.encode(state, m.sig)
     c.uint.encode(state, m.hops)
   },
@@ -114,6 +117,7 @@ const claim = {
       ts: c.uint.decode(state),
       rosterHash: c.fixed32.decode(state),
       lengths: lengths.decode(state),
+      neighbours: neighbours.decode(state),
       sig: c.fixed64.decode(state),
       hops: c.uint.decode(state)
     }
