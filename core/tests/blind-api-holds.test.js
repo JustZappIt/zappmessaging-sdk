@@ -8,47 +8,14 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('fs')
-const os = require('os')
-const path = require('path')
-const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
-const Corestore = require('corestore')
 const hold = require('../lib/v3/hold')
 const { stampHold } = require('../lib/v3/pow')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { until, sleep } = require('./helpers/blind-peer-net')
+const { DAY, writerCore, signed, upload, ackOf } = require('./helpers/blind-api-fixtures')
 
-const DAY = 24 * 60 * 60 * 1000
-const hex = b => b4a.toString(b, 'hex')
 const token = () => crypto.randomBytes(32)
-const th = t => hex(require('../lib/v3/ack-tokens').tokenHash(t))
-
-async function writerCore (t, blocks = 3, size = 100) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapp-m8-w-'))
-  const store = new Corestore(dir)
-  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }) })
-  const core = store.get({ name: 'writer' })
-  await core.ready()
-  for (let i = 0; i < blocks; i++) await core.append(crypto.randomBytes(size))
-  return { store, core, key: hex(core.key) }
-}
-
-async function signed (bp, core, { tokens, start = 0, budget = hold.BUDGET_UNIT, seq, ts, pow = true } = {}) {
-  const now = bp.clock.now()
-  const body = hold.signHold(core.keyPair, { seq: seq ?? now, ts: ts ?? now, start, budget, tokens: tokens.map(t => b4a.from(th(t), 'hex')) })
-  if (pow) body.pow = await stampHold({ core: body.core, budget }, { bits: bp.api.config.powBits })
-  return body
-}
-
-async function upload (bp, core, opts = {}) {
-  const link = await bp.connect({ keyPair: crypto.keyPair(), ...opts })
-  core.replicate(link.stream)
-  await link.addCore(core.key)
-  return link
-}
-
-const ackOf = (core, length, t) => hold.ackBody(core.key, length, t)
 
 async function stored (bp, key, n) {
   await until(async () => (await bp.storedBlocks(key)) === n, 8000)

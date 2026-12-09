@@ -83,11 +83,11 @@ class Network {
   }
 
   // The shape blind-peering and protomux-rpc-client read from a HyperDHT.
-  dht (keyPair) {
+  dht (keyPair, { host } = {}) {
     const dht = new EventEmitter()
     dht.destroyed = false
     dht.defaultKeyPair = keyPair
-    dht.connect = (remotePublicKey, opts = {}) => this.connect(remotePublicKey, opts.keyPair || keyPair)
+    dht.connect = (remotePublicKey, opts = {}) => this.connect(remotePublicKey, opts.keyPair || keyPair, { host })
     return dht
   }
 

@@ -8,62 +8,13 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('fs')
-const os = require('os')
-const path = require('path')
 const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
-const Corestore = require('corestore')
-const BlindPeering = require('blind-peering')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { until, sleep } = require('./helpers/blind-peer-net')
+const { DAY, hex, phone, mirrored, blocksHeld: heldOf } = require('./helpers/blind-api-fixtures')
 
-const DAY = 24 * 60 * 60 * 1000
-const hex = b => b4a.toString(b, 'hex')
-
-function phone (t, network, blindPeer) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapp-m8-phone-'))
-  const store = new Corestore(dir)
-  const keyPair = crypto.keyPair()
-  const peerings = []
-  t.after(async () => {
-    for (const p of peerings) await p.close()
-    await store.close()
-    fs.rmSync(dir, { recursive: true, force: true })
-  })
-  return {
-    store,
-    keyPair,
-    // A fresh client, as a phone reconnecting re-registers every core.
-    async register (core, opts = {}) {
-      const peering = new BlindPeering(network.dht(keyPair), store, { keys: [blindPeer.swarm.keyPair.publicKey], pick: 1 })
-      peering.keyPair = keyPair
-      peerings.push(peering)
-      await peering.addCore(core, { priority: 1, announce: false, ...opts })
-      return peering
-    }
-  }
-}
-
-async function mirrored (blindPeer, core) {
-  await until(async () => {
-    await blindPeer.flush()
-    const record = await blindPeer.db.getCoreRecord(core.key)
-    return record && record.length === core.length && record.bytesAllocated > 0
-  })
-}
-
-async function blocksHeld (blindPeer, core) {
-  const copy = blindPeer.store.get({ key: core.key })
-  await copy.ready()
-  try {
-    const held = []
-    for (let i = 0; i < copy.length; i++) if (await copy.has(i)) held.push(i)
-    return { length: copy.length, held }
-  } finally {
-    await copy.close()
-  }
-}
+const blocksHeld = (blindPeer, core) => heldOf(blindPeer, core.key)
 
 /**
  * A blind peer that already held Alice's DM to M (three blocks, referrer M)

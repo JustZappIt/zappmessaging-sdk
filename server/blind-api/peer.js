@@ -10,7 +10,8 @@
  *   with no referrer, stored from its floor. A v3 core that was purged (it has
  *   a stub) is refused until a new hold. Any other core is a v2 core: shipped
  *   phones register freely, but new records carrying a referrer are rate
- *   limited per session key and per referrer (plan g).
+ *   limited per session key and per referrer (plan g): past the limit the
+ *   core is still mirrored, without the referrer.
  *   The server can't tell a fresh v3 core from a new v2 core by its key, so
  *   "addCore only after a hold" binds only cores it knows are v3; the per-host
  *   byte cap below is what bounds the rest.
@@ -156,17 +157,21 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     await setFloor(hex, floor)
   }
 
+  /**
+   * A v2 registration. Returns false when a new record would carry a
+   * referrer past the limits: the H4 listing reads that index, so planting
+   * cores under someone else's identity is limited per registering session
+   * key and per referrer. Such a core is still mirrored, without the
+   * referrer, so a flood aimed at one identity can't stop phones' offline
+   * delivery to it.
+   */
   async function noteV2 (hex, stream, referrer) {
     lastRegistered.set(hex, now())
     const tomb = await state.get('t', hex)
     if (tomb && now() - tomb.lastSeen > 60 * 60 * 1000) await state.put('t', hex, { lastSeen: now() })
     if (!referrer) return true
     if (await db.getCoreRecord(keyOf(hex))) return true
-    // A new record under a referrer: the H4 listing's input, so planting is
-    // rate limited per registering session key and per referrer.
-    const byKey = referrerByKey.take(hexOf(stream.remotePublicKey || b4a.alloc(32)))
-    const byReferrer = referrerByReferrer.take(hexOf(referrer))
-    return byKey && byReferrer
+    return referrerByKey.take(hexOf(stream.remotePublicKey || b4a.alloc(32))) && referrerByReferrer.take(hexOf(referrer))
   }
 
   async function gatedAddCore (stream, record) {
@@ -180,7 +185,10 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
       metrics.inc('addHeld')
       return original.addCore.call(blindPeer, stream, { key: record.key, priority: 0, announce: false, referrer: null })
     }
-    if (!(await noteV2(hex, stream, record.referrer))) throw refuse('referrer-rate')
+    if (!(await noteV2(hex, stream, record.referrer))) {
+      metrics.inc('referrerStripped')
+      record = { ...record, referrer: null }
+    }
     return original.addCore.call(blindPeer, stream, record)
   }
 
@@ -189,6 +197,7 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     if (overCap(host)) throw refuse('host-cap')
     const heldCores = []
     const v2Cores = []
+    const stripped = []
     for (const core of request.cores || []) {
       const hex = hexOf(core.key)
       const kind = await classify(hex)
@@ -201,13 +210,15 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
       } else if (await noteV2(hex, stream, request.referrer)) {
         v2Cores.push(core)
       } else {
-        metrics.inc('addRefused.referrer-rate')
+        metrics.inc('referrerStripped')
+        stripped.push(core)
       }
     }
     if (heldCores.length) {
       await original.addCores.call(blindPeer, stream, { ...request, cores: heldCores, referrer: null, announce: false, priority: 0 })
     }
     if (v2Cores.length) await original.addCores.call(blindPeer, stream, { ...request, cores: v2Cores })
+    if (stripped.length) await original.addCores.call(blindPeer, stream, { ...request, cores: stripped, referrer: null })
     return null
   }
 
@@ -370,27 +381,48 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     }
   }
 
-  // Runs inside blind-peer's flush, which holds the lock.
+  async function evictLocked (core, record) {
+    if (held.has(core)) {
+      const freed = await purgeLocked(core)
+      metrics.inc('evictedHeld')
+      setImmediate(() => onHeldEvicted(core))
+      return freed
+    }
+    metrics.inc('evicted')
+    return record.bytesAllocated > 0 ? gcWholeLocked(core) : 0
+  }
+
+  /**
+   * Storage pressure, inside blind-peer's flush (which holds the lock):
+   * 1. the largest recent writers, held or not (plan g);
+   * 2. then blind-peer's own order (least recently active first), sparing
+   *    held cores;
+   * 3. held cores in that order only if nothing else is left.
+   * Announced cores (trusted peers) are never cleared, as in the stock GC.
+   */
   async function gc () {
     if (!blindPeer.needsGc()) return
     const toClear = db.digest.bytesAllocated - blindPeer.maxBytes
     let cleared = 0
+    const done = () => cleared >= toClear || closed || blindPeer.closing
     for (const { core } of ranked()) {
-      if (cleared >= toClear || closed || blindPeer.closing) break
+      if (done()) break
       const record = await db.getCoreRecord(keyOf(core))
-      if (!record || record.announce || record.bytesAllocated === 0) continue
-      if (held.has(core)) {
-        cleared += await purgeLocked(core)
-        metrics.inc('evictedHeld')
-        setImmediate(() => onHeldEvicted(core))
-      } else {
-        cleared += await gcWholeLocked(core)
-        metrics.inc('evicted')
-      }
       coreBytes.delete(core)
+      if (!record || record.announce || record.bytesAllocated === 0) continue
+      cleared += await evictLocked(core, record)
+    }
+    for (const spareHeld of [true, false]) {
+      if (done()) break
+      for await (const record of db.createGcCandidateReadStream()) {
+        if (done()) break
+        if (record.announce || record.bytesAllocated === 0) continue
+        const core = hexOf(record.key)
+        if (spareHeld && held.has(core)) continue
+        cleared += await evictLocked(core, record)
+      }
     }
     if (db.updated()) await db.flush()
-    if (blindPeer.needsGc()) await original.gc.call(blindPeer)
   }
 
   blindPeer._onaddcore = gatedAddCore
