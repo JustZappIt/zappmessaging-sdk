@@ -1,0 +1,39 @@
+{
+  "_": "What the O1 snapshot may read. code = copied verbatim; templates = copied as redacted templates (kind json|yaml|systemd|caddyfile); hashOnly = sha256 and version only, never copied. The deny list in collect.js always wins. Add a path here only after --discover shows it and you have read it.",
+  "code": [
+    "/opt/zapp-blind-push/*.js",
+    "/opt/zapp-blind-push/*.cjs",
+    "/opt/zapp-blind-push/*.mjs",
+    "/opt/zapp-blind-push/vendor/**/*.js",
+    "/opt/zapp-blind-push/lib/**/*.js",
+    "/opt/zapp-blind-push/src/**/*.js",
+    "/opt/zapp-blind-push/package.json",
+    "/opt/zapp-blind-push/package-lock.json",
+    "/opt/blind-peer/server/*.js",
+    "/opt/blind-peer/server/package.json",
+    "/opt/blind-peer/server/package-lock.json"
+  ],
+  "templates": [
+    { "glob": "/etc/zapp-blind-push/*.json", "kind": "json" },
+    { "glob": "/etc/ntfy/server.yml", "kind": "yaml" },
+    { "glob": "/etc/caddy/Caddyfile", "kind": "caddyfile" },
+    { "glob": "/etc/systemd/system/zapp-*.service", "kind": "systemd" },
+    { "glob": "/etc/systemd/system/blind-peer*.service", "kind": "systemd" },
+    { "glob": "/etc/systemd/system/ntfy*.service", "kind": "systemd" },
+    { "glob": "/etc/systemd/system/caddy*.service", "kind": "systemd" },
+    { "glob": "/etc/systemd/system/*.service.d/*.conf", "kind": "systemd" },
+    { "glob": "/lib/systemd/system/ntfy*.service", "kind": "systemd" },
+    { "glob": "/lib/systemd/system/caddy*.service", "kind": "systemd" }
+  ],
+  "hashOnly": [
+    "/opt/zapp-blind-push/node_modules/blind-peer/index.js",
+    "/opt/zapp-blind-push/node_modules/blind-peer/lib/db.js",
+    "/opt/zapp-blind-push/node_modules/blind-peer/lib/top-k.js",
+    "/opt/zapp-blind-push/node_modules/blind-peer/package.json",
+    "/opt/zapp-blind-push/node_modules/protomux-wakeup/package.json",
+    "/opt/zapp-blind-push/node_modules/blind-push/package.json",
+    "/opt/zapp-blind-push/node_modules/blind-push-gateway/package.json",
+    "/opt/blind-peer/server/node_modules/blind-peer/index.js",
+    "/opt/blind-peer/server/node_modules/blind-peer/package.json"
+  ]
+}
