@@ -18,7 +18,7 @@
 
 const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
-const { kh, toKey, LABEL } = require('./kdf')
+const { kh, toKey, LABEL, readUintBE, writeUintBE } = require('./kdf')
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -26,7 +26,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 function topicOffset (secret) {
   const digest = kh(toKey(secret, 'conversation secret'), LABEL.TOPIC_OFFSET)
   // 48 bits keep the modulo bias below 2^-20.
-  const value = digest.readUIntBE(0, 6)
+  const value = readUintBE(digest, 0, 6)
   return value % DAY_MS
 }
 
@@ -38,9 +38,7 @@ function dayIndex (secret, now, offset = topicOffset(secret)) {
 
 function encodeDay (day) {
   if (!Number.isInteger(day) || day < 0 || day > 0xffffffff) throw new Error('topic day out of range')
-  const out = b4a.alloc(4)
-  out.writeUInt32BE(day, 0)
-  return out
+  return writeUintBE(b4a.alloc(4), day, 0, 4)
 }
 
 /** The secret topic key of one day. Seals that day's hellos (kdf.helloKey). */

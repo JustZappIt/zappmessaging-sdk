@@ -21,7 +21,7 @@
  */
 
 const b4a = require('b4a')
-const { conversationContext, hash } = require('./kdf')
+const { conversationContext, hash, writeUintBE } = require('./kdf')
 const { verifyCoreBinding, normalizeBinding } = require('./records')
 
 const MAX_PREVIOUS_CORES = 4
@@ -179,8 +179,7 @@ class ConversationState {
    * against the same roster and the same cores.
    */
   rosterHash () {
-    const n = b4a.alloc(4)
-    n.writeUInt32BE(this.order.length, 0)
+    const n = writeUintBE(b4a.alloc(4), this.order.length, 0, 4)
     const parts = [ROSTER_PREFIX, n]
     for (const { identity, coreKey } of this.roster()) {
       parts.push(b4a.from(identity, 'hex'), coreKey ? b4a.from(coreKey, 'hex') : ZERO_KEY)

@@ -56,6 +56,25 @@ function hash (parts) {
   return out
 }
 
+/**
+ * Big-endian unsigned integer of up to 6 bytes, written into / read from a
+ * byte array. b4a gives plain Uint8Arrays in the browser, which have no
+ * Buffer read/write methods.
+ */
+function writeUintBE (buf, value, offset, bytes) {
+  for (let i = bytes - 1; i >= 0; i--) {
+    buf[offset + i] = value % 256
+    value = Math.floor(value / 256)
+  }
+  return buf
+}
+
+function readUintBE (buf, offset, bytes) {
+  let value = 0
+  for (let i = 0; i < bytes; i++) value = value * 256 + buf[offset + i]
+  return value
+}
+
 function toKey (value, name) {
   const buf = typeof value === 'string' ? b4a.from(value.toLowerCase(), 'hex') : value
   if (!b4a.isBuffer(buf) || buf.byteLength !== KEY_BYTES) throw new Error(name + ' must be 32 bytes')
@@ -160,6 +179,8 @@ module.exports = {
   LABEL,
   kh,
   hash,
+  writeUintBE,
+  readUintBE,
   toKey,
   requireIdentity,
   pairSecret,

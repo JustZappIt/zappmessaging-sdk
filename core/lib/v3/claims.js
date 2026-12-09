@@ -24,6 +24,7 @@
 
 const sodium = require('sodium-universal')
 const b4a = require('b4a')
+const { writeUintBE } = require('./kdf')
 
 const PREFIX = b4a.from('zapp-have:v1')
 const MAX_MEMBERS = 128
@@ -35,13 +36,13 @@ function claimBytes (ctx, ts, rosterHash, lengths) {
   if (!Number.isSafeInteger(ts) || ts < 0 || ts >= 2 ** 48) throw new Error('claim: bad ts')
   if (!Array.isArray(lengths) || lengths.length > MAX_MEMBERS) throw new Error('claim: bad lengths')
   const head = b4a.alloc(8 + 32 + 4)
-  head.writeUIntBE(ts, 2, 6)
-  rosterHash.copy(head, 8)
-  head.writeUInt32BE(lengths.length, 40)
+  writeUintBE(head, ts, 2, 6)
+  head.set(rosterHash, 8)
+  writeUintBE(head, lengths.length, 40, 4)
   const body = b4a.alloc(4 * lengths.length)
   lengths.forEach((len, i) => {
     if (!Number.isInteger(len) || len < 0 || len > MAX_LENGTH) throw new Error('claim: bad length')
-    body.writeUInt32BE(len, 4 * i)
+    writeUintBE(body, len, 4 * i, 4)
   })
   return b4a.concat([PREFIX, ctx, head, body])
 }
