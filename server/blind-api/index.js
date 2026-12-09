@@ -70,7 +70,7 @@ async function attachBlindApi (blindPeer, opts = {}) {
   if (opts.timers !== false) {
     retention.start()
     const flush = setInterval(() => growth.flush().catch(() => metrics.inc('flushErrors')), GROWTH_FLUSH_MS)
-    const report = setInterval(() => log('blind api metrics ' + JSON.stringify(snapshot())), config.metricsIntervalMs)
+    const report = setInterval(logMetrics, config.metricsIntervalMs)
     for (const t of [flush, report]) {
       if (t.unref) t.unref()
       timers.push(t)
@@ -82,6 +82,11 @@ async function attachBlindApi (blindPeer, opts = {}) {
     return metrics.snapshot()
   }
 
+  /** One aggregate line: counts and gauges, never a key, address or body. */
+  function logMetrics () {
+    log('blind api metrics ' + JSON.stringify(snapshot()))
+  }
+
   let closing = null
   return {
     config,
@@ -91,6 +96,7 @@ async function attachBlindApi (blindPeer, opts = {}) {
     retention,
     state,
     metrics: snapshot,
+    logMetrics,
     sweep: () => retention.sweep(),
     flush: () => growth.flush(),
     listenHttp (port = config.httpPort, host = config.httpHost) {

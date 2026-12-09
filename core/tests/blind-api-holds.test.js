@@ -173,3 +173,30 @@ test('a member who never acks: its blocks are cleared 30 days after they arrived
   await sleep(300)
   assert.equal(await bp.storedBlocks(w.key), 1)
 })
+
+test('restart: holds, stubs and arrival times survive; the gate and replay checks still hold', async t => {
+  const { attachBlindApi } = require('../../server/blind-api')
+  const bp = await startRealBlindPeer(t)
+  const kept = await writerCore(t, 2)
+  const gone = await writerCore(t, 1)
+  const first = await signed(bp, kept.core, { tokens: [token()] })
+  await bp.post('v3/blind/hold', first)
+  await upload(bp, kept.core)
+  await stored(bp, kept.key, 2)
+  const goneHold = await signed(bp, gone.core, { tokens: [] })
+  await bp.post('v3/blind/hold', goneHold)
+  await bp.api.flush()
+  await bp.api.close()
+
+  const api = await attachBlindApi(bp.blindPeer, { powBits: 4, directory: bp.dir, timers: false, now: () => bp.clock.now(), log: () => {} })
+  t.after(() => api.close())
+  assert.ok(api.holds.held.has(kept.key), 'the hold was reloaded')
+  await assert.rejects(api.holds.hold(first), e => e.status === 403 && /replayed/.test(e.message))
+  await assert.rejects(api.holds.hold(goneHold), e => e.status === 403, 'the stub survived')
+  await assert.rejects(upload(bp, gone.core), e => /no-hold/.test(e.cause && e.cause.message))
+  assert.ok((await api.state.get('a', kept.key)).cp.length > 0, 'arrival checkpoints survived')
+  bp.clock.offset += 31 * DAY
+  await api.sweep()
+  assert.equal(await api.state.get('h', kept.key), null, 'aged out on the reloaded checkpoints')
+  await api.close() // before the helper's teardown removes the directory
+})

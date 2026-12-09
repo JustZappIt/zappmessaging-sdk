@@ -122,7 +122,7 @@ async function startRealBlindPeer (t, opts = {}) {
     }
   }
 
-  return { network, blindPeer, api, clock, base, post, connect, transport, links, requests, lines, storedBlocks }
+  return { network, blindPeer, api, dir, clock, base, post, connect, transport, links, requests, lines, storedBlocks }
 }
 
 module.exports = { startRealBlindPeer }
