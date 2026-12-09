@@ -16,6 +16,7 @@ const HypercoreId = require('hypercore-id-encoding')
 const { attachBlindRelay } = require('./blind-relay')
 const { attachInviteMailbox, DEFAULTS } = require('./invite-mailbox')
 const { attachMediaRetention, DEFAULTS: RETENTION } = require('./media-retention')
+const { inertWakeup, assertWakeupOff } = require('./inert-wakeup')
 
 const SCALE = { b: 1, kb: 1000, mb: 1000 ** 2, gb: 1000 ** 3, tb: 1000 ** 4 }
 const DEFAULT_DHT_PORT = 49737
@@ -32,6 +33,20 @@ function decodeKeys (value) {
   return value.split(',').map(key => key.trim()).filter(Boolean).map(key => HypercoreId.decode(key))
 }
 
+/**
+ * The only place the launcher constructs its blind peer. Wakeup is switched
+ * off here, at construction, because that is the only point where it can be:
+ * see inert-wakeup.js.
+ * @param {string} storage
+ * @param {object} opts blind-peer options; a `wakeup` given here is ignored
+ * @returns {import('blind-peer')}
+ */
+function createBlindPeer (storage, opts = {}) {
+  const blindPeer = new BlindPeer(storage, { ...opts, wakeup: inertWakeup() })
+  assertWakeupOff(blindPeer)
+  return blindPeer
+}
+
 function integer (value, fallback) {
   const parsed = Number.parseInt(value, 10)
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback
@@ -45,7 +60,7 @@ async function main () {
   const httpPort = integer(process.env.INVITE_MAILBOX_HTTP_PORT, DEFAULTS.httpPort)
   const httpHost = process.env.INVITE_MAILBOX_HTTP_HOST || DEFAULTS.httpHost
 
-  const blindPeer = new BlindPeer(storage, { port, maxBytes, trustedPubKeys })
+  const blindPeer = createBlindPeer(storage, { port, maxBytes, trustedPubKeys })
   blindPeer.on('flush-error', error => console.error('Blind peer flush error:', error))
   blindPeer.on('notification-error', error => console.error('Blind peer notification error:', error))
 
@@ -95,4 +110,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { parseBytes, decodeKeys }
+module.exports = { parseBytes, decodeKeys, createBlindPeer }
