@@ -4,7 +4,7 @@
  * Builds the protocol v3 vectors from fixed inputs. Shared by the generator
  * (scripts/gen-v3-vectors.js) and the test that checks the committed file.
  * Everything is deterministic except the sealed mailbox box (crypto_box_seal
- * uses a fresh ephemeral key), which is generated once and then only opened.
+ * uses a fresh ephemeral key): each box is sealed once and then only opened.
  */
 
 const crypto = require('hypercore-crypto')
@@ -12,11 +12,13 @@ const b4a = require('b4a')
 const kdf = require('../core/lib/v3/kdf')
 const topics = require('../core/lib/v3/topics')
 const { sealHello } = require('../core/lib/v3/hello')
-const { signClaim, claimBytes } = require('../core/lib/v3/claims')
+const { signClaim, claimBytes, neighbourBitmap } = require('../core/lib/v3/claims')
 const records = require('../core/lib/v3/records')
 const mailbox = require('../core/lib/v3/mailbox')
 const wire = require('../core/lib/v3/wire')
 const { ConversationState } = require('../core/lib/v3/conversation-state')
+const { ackToken, tokenHash } = require('../core/lib/v3/ack-tokens')
+const hold = require('../core/lib/v3/hold')
 const { directConversationId } = kdf
 
 const hex = (buf) => b4a.toString(buf, 'hex')
@@ -33,7 +35,8 @@ const INPUTS = Object.freeze({
   coreSeed: hex(fill(32, 0x65)),
   authNonce: hex(fill(16, 0x05)),
   claimLengths: [3, 0],
-  mailboxPayload: { v: 3, t: 'vector', ts: 1796817600000, text: 'sealed to bob' }
+  mailboxPayload: { v: 3, t: 'vector', ts: 1796817600000, text: 'sealed to bob' },
+  hold: { seq: 1796817600001, start: 1, budget: 1048576, ackLength: 3 }
 })
 
 function identities () {
@@ -71,7 +74,14 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
   state.setCore(aliceHex, binding)
   const rosterHash = state.rosterHash()
   const lengths = state.order.map(id => id === aliceHex ? INPUTS.claimLengths[0] : INPUTS.claimLengths[1])
-  const claim = signClaim(alice, { ctx: dmCtx, ts: now, rosterHash, lengths })
+  const neighbours = neighbourBitmap(state.order, [bobHex])
+  const claim = signClaim(alice, { ctx: dmCtx, ts: now, rosterHash, lengths, neighbours })
+
+  // M4b: Bob's ack token for Alice's core, and Alice's hold listing it.
+  const coreKeyPair = crypto.keyPair(b4a.from(INPUTS.coreSeed, 'hex'))
+  const coreKey = b4a.from(binding.key, 'hex')
+  const token = ackToken(bob, aliceHex, coreKey)
+  const holdBody = hold.signHold(coreKeyPair, { seq: INPUTS.hold.seq, ts: now, start: INPUTS.hold.start, budget: INPUTS.hold.budget, tokens: [tokenHash(token)] })
 
   const auth = mailbox.createAuthRequest(bob, 'list', [], now, b4a.from(INPUTS.authNonce, 'hex'))
 
@@ -87,9 +97,9 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
   const wireHex = {}
   for (const [name, value] of Object.entries(wireSamples)) wireHex[name] = hex(wire.encode(name, value))
 
-  const box = fresh
-    ? hex(mailbox.sealEnvelope(alice, bobHex, INPUTS.mailboxPayload))
-    : existing.mailbox.box
+  // Sealed boxes use a fresh ephemeral key, so they are sealed once and kept:
+  // regenerating seals only boxes the existing file doesn't have yet.
+  const box = existing?.mailbox?.box || (fresh ? hex(mailbox.sealEnvelope(alice, bobHex, INPUTS.mailboxPayload)) : null)
 
   return {
     description: 'Zapp messaging protocol v3 vectors. Regenerate with node scripts/gen-v3-vectors.js only for a deliberate wire change.',
@@ -127,8 +137,22 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
     roster: { order: state.order, rosterHash: hex(rosterHash) },
     claim: {
       lengths,
-      signedBytes: hex(claimBytes(dmCtx, now, rosterHash, lengths)),
+      neighbours: hex(neighbours),
+      signedBytes: hex(claimBytes(dmCtx, now, rosterHash, lengths, neighbours)),
       sig: hex(claim.sig)
+    },
+    ackToken: {
+      writer: 'alice',
+      recipient: 'bob',
+      coreKey: binding.key,
+      token: hex(token),
+      tokenHash: hex(tokenHash(token))
+    },
+    hold: {
+      manifest: hex(hold.manifestFor(coreKeyPair.publicKey)),
+      signedBytes: hex(hold.holdBytes({ coreKey, seq: holdBody.seq, ts: holdBody.ts, start: holdBody.start, budget: holdBody.budget, tokens: [tokenHash(token)] })),
+      body: holdBody,
+      ack: hold.ackBody(coreKey, INPUTS.hold.ackLength, token)
     },
     mailbox: {
       authRequest: auth,

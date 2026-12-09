@@ -15,5 +15,6 @@ const path = require('path')
 const { buildVectors } = require('../test/v3-vectors-build')
 
 const out = path.join(__dirname, '..', 'test', 'v3-vectors.json')
-fs.writeFileSync(out, JSON.stringify(buildVectors({ fresh: true }), null, 2) + '\n')
+const existing = fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : null
+fs.writeFileSync(out, JSON.stringify(buildVectors({ fresh: true, existing }), null, 2) + '\n')
 console.log('wrote ' + out)

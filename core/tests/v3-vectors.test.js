@@ -17,6 +17,9 @@ const { openHello } = require('../lib/v3/hello')
 const { verifyClaim } = require('../lib/v3/claims')
 const records = require('../lib/v3/records')
 const wire = require('../lib/v3/wire')
+const hold = require('../lib/v3/hold')
+const { ackToken, tokenHash } = require('../lib/v3/ack-tokens')
+const { hasNeighbour } = require('../lib/v3/claims')
 
 test('every v3 vector recomputes from its inputs', () => {
   const rebuilt = buildVectors({ existing: vectors })
@@ -46,4 +49,24 @@ test('the vectors open and verify, not only re-encode', () => {
   assert.equal(opened.sender, vectors.mailbox.sender)
   assert.deepEqual(opened.payload, vectors.mailbox.payload)
   assert.ok(mailbox.verifyAuthRequest(vectors.mailbox.authRequest))
+})
+
+test('the M4b vectors verify: neighbours, ack token, hold, ack', () => {
+  const { alice, bob } = identities()
+  const claims = wire.decode('claims', b4a.from(vectors.wire.claims, 'hex'))
+  const bobIndex = vectors.roster.order.indexOf(vectors.identities.bob)
+  assert.ok(hasNeighbour(claims[0].neighbours, bobIndex))
+  assert.ok(!hasNeighbour(claims[0].neighbours, 1 - bobIndex))
+
+  // Both ends derive the same token; the hold lists only its hash.
+  const coreKey = b4a.from(vectors.ackToken.coreKey, 'hex')
+  const fromAlice = ackToken(alice, vectors.identities.bob, coreKey)
+  assert.equal(b4a.toString(fromAlice, 'hex'), vectors.ackToken.token)
+  assert.ok(b4a.equals(ackToken(bob, vectors.identities.alice, coreKey), fromAlice))
+  assert.equal(b4a.toString(tokenHash(fromAlice), 'hex'), vectors.ackToken.tokenHash)
+
+  const parsed = hold.verifyHold(vectors.hold.body, { now: vectors.inputs.now })
+  assert.equal(parsed.core, vectors.ackToken.coreKey)
+  assert.deepEqual(parsed.tokens, [vectors.ackToken.tokenHash])
+  assert.equal(hold.verifyAck(vectors.hold.ack).tokenHash, vectors.ackToken.tokenHash)
 })
