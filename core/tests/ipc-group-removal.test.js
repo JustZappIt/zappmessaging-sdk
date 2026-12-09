@@ -189,6 +189,21 @@ test('a new secret no transport took is kept on disk and sent at the next start'
   assert.deepStrictEqual(h.handler.groupLinks.store.pendingRekey('g1'), { [BEN]: G0 })
 })
 
+test('someone let back in waits only for secrets newer than the one they came back on', async () => {
+  const h = harness({ conversation: ownerGroup() })
+  h.handler.groupLinks.store.setMemberCaps('g1', BEN, ['group_admin_v1'])
+  h.handler.p2pManager.sendInvite = async () => false
+  await h.handler.routeMessage('conversation.remove_member', { conversationId: 'g1', publicKey: CAL })
+  // Ben never confirmed that secret, and is removed while still waiting.
+  await h.handler.routeMessage('conversation.remove_member', { conversationId: 'g1', publicKey: BEN })
+  const rejoinedOn = h.conv.groupId
+  await h.handler.routeMessage('conversation.add_member', { conversationId: 'g1', publicKey: BEN, displayName: 'Ben' })
+  assert.ok(!h.handler.groupLinks.store.pendingRekey('g1')[BEN], 'his new conversation starts on the current secret')
+
+  await h.handler.routeMessage('conversation.remove_member', { conversationId: 'g1', publicKey: ANA })
+  assert.strictEqual(h.handler.groupLinks.store.pendingRekey('g1')[BEN], rejoinedOn, 'the next secret names the one he has')
+})
+
 test('members are recorded as waiting before the group changes secret', async () => {
   const h = harness({ conversation: ownerGroup() })
   h.handler.groupLinks.store.setMemberCaps('g1', ANA, ['group_admin_v1'])

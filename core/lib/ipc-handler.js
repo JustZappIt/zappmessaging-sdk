@@ -863,6 +863,13 @@ class IPCHandler {
       throw new IPCRequestError('GROUP_REKEY_PENDING', 'Finish the pending member removal before adding members')
     }
     const updatedParticipants = [...new Set([...this._normalizedParticipants(conv), newKey])]
+    // Someone removed (or gone) while a new secret still waited for them comes
+    // back on the current one. A wait left from before would name a secret
+    // their new conversation never had, and they could never apply it.
+    if (this.groupLinks.store.pendingRekey(conv.id)[newKey]) {
+      this.groupLinks.store.clearPendingRekey(conv.id, newKey)
+      this.groupLinks.store.save()
+    }
     await this.chatStore.updateConversation(conv.id, { participantIds: updatedParticipants })
     const invite = this._ownerGroupInvite(conv, updatedParticipants)
     await this.p2pManager.joinGroupConversation(conv.id, conv.groupId, invite.participants)
