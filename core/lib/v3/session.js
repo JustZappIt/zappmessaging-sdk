@@ -200,6 +200,9 @@ class ConversationSession extends EventEmitter {
 
   _onMessage (peer, name, value) {
     if (this.peers.get(peer.identity) !== peer) return
+    // A removed member's connection stays open a few seconds (rosterChanged);
+    // nothing it sends in that time counts.
+    if (!this.state.mayConnect(peer.identity)) return
     if (name === 'picks') {
       peer.theyPickedMe = !!value
       this._evaluate(peer)
