@@ -1,0 +1,193 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const crypto = require('hypercore-crypto')
+const b4a = require('b4a')
+const kdf = require('../lib/v3/kdf')
+const { ConversationState } = require('../lib/v3/conversation-state')
+const { PresenceView, MAX_VIEW_MEMBERS } = require('../lib/v3/presence-view')
+const { signClaim, verifyClaim } = require('../lib/v3/claims')
+const { NeighbourPolicy } = require('../lib/v3/neighbours')
+
+const groupId = b4a.alloc(32, 9)
+const NOW = Date.UTC(2026, 11, 9, 12)
+
+function members (n) {
+  const out = []
+  for (let i = 0; i < n; i++) out.push(crypto.keyPair(b4a.from(b4a.alloc(32, 0).fill(i + 1, 0, 2))))
+  return out
+}
+
+function stateFor (self, keys, owner = keys[0]) {
+  const state = new ConversationState({
+    id: 'g',
+    kind: 'group',
+    secret: kdf.groupSecret(groupId),
+    self: b4a.toString(self.publicKey, 'hex'),
+    owner: b4a.toString(owner.publicKey, 'hex'),
+    groupId: b4a.toString(groupId, 'hex')
+  })
+  for (const k of keys) state.addMember(b4a.toString(k.publicKey, 'hex'))
+  return state
+}
+
+function clock (start = NOW) {
+  const c = { t: start, now: () => c.t }
+  return c
+}
+
+test('claims verify only for their signer, context and contents', () => {
+  const [a, b] = members(2)
+  const ctx = kdf.conversationContext(kdf.groupSecret(groupId))
+  const claim = signClaim(a, { ctx, ts: NOW, rosterHash: b4a.alloc(32, 1), lengths: [3, 4] })
+  assert.ok(verifyClaim(claim, ctx))
+  assert.ok(!verifyClaim({ ...claim, identity: b.publicKey }, ctx))
+  assert.ok(!verifyClaim({ ...claim, lengths: [3, 5] }, ctx))
+  assert.ok(!verifyClaim({ ...claim, ts: NOW + 1 }, ctx))
+  assert.ok(!verifyClaim(claim, b4a.alloc(32, 2)))
+  // hops are forwarding metadata, outside the signature
+  assert.ok(verifyClaim({ ...claim, hops: 5 }, ctx))
+})
+
+test('a liar can drop claims but never invent one', () => {
+  const keys = members(3)
+  const [me, liar, victim] = keys
+  const c = clock()
+  const view = new PresenceView({ state: stateFor(me, keys), identity: me, now: c.now })
+  const ctx = view.state.ctx
+  const victimHex = b4a.toString(victim.publicKey, 'hex')
+  // The liar signs "victim is online and has everything" with its own key.
+  const forged = signClaim(liar, { ctx, ts: NOW, rosterHash: view.rosterHash, lengths: [9, 9, 9] })
+  forged.identity = victim.publicKey
+  assert.equal(view.ingest([forged], 'liar'), 0)
+  assert.equal(view.isOnline(victimHex), false)
+  assert.deepEqual(view.absent().sort(), keys.slice(1).map(k => b4a.toString(k.publicKey, 'hex')).sort())
+})
+
+test('online means a claim within 30 s; gone after 60 s; newer claims win', () => {
+  const keys = members(3)
+  const [me, other] = keys
+  const otherHex = b4a.toString(other.publicKey, 'hex')
+  const c = clock()
+  const view = new PresenceView({ state: stateFor(me, keys), identity: me, now: c.now })
+  const theirs = new PresenceView({ state: stateFor(other, keys), identity: other, now: c.now })
+  const claim = theirs.own([0, 5, 0])
+  assert.equal(view.ingest([claim], otherHex), 1)
+  assert.equal(view.ingest([claim], otherHex), 0) // not newer
+  assert.ok(view.isOnline(otherHex))
+  const meIndex = view.state.order.indexOf(otherHex)
+  assert.ok(view.reached(otherHex, view.state.order[meIndex], 0))
+
+  c.t += 31 * 1000
+  assert.equal(view.isOnline(otherHex), false)
+  assert.ok(view.claimOf(otherHex))
+  c.t += 30 * 1000
+  assert.equal(view.claimOf(otherHex), null)
+  // A claim from the future (beyond skew) or already stale is refused.
+  const stale = theirs.own([0, 0, 0])
+  c.t += 61 * 1000
+  assert.equal(view.ingest([stale], otherHex), 0)
+})
+
+test('reached reads lengths only against the same roster', () => {
+  const keys = members(3)
+  const [me, other, writer] = keys
+  const otherHex = b4a.toString(other.publicKey, 'hex')
+  const writerHex = b4a.toString(writer.publicKey, 'hex')
+  const c = clock()
+  const view = new PresenceView({ state: stateFor(me, keys), identity: me, now: c.now })
+  const theirState = stateFor(other, keys)
+  const theirs = new PresenceView({ state: theirState, identity: other, now: c.now })
+  const lengths = theirState.order.map(id => id === writerHex ? 7 : 0)
+  view.ingest([theirs.own(lengths)], otherHex)
+  assert.equal(view.reached(otherHex, writerHex, 7), true)
+  assert.equal(view.reached(otherHex, writerHex, 8), false)
+
+  // Their roster moves on (a new member); the lengths no longer line up.
+  theirState.addMember(b4a.toString(members(4)[3].publicKey, 'hex'))
+  theirs.refreshRoster()
+  c.t += 1000
+  view.ingest([theirs.own([...lengths, 0])], otherHex)
+  assert.equal(view.isOnline(otherHex), true)
+  assert.equal(view.reached(otherHex, writerHex, 7), false)
+})
+
+test('the merged view reaches every member of a 60-member group through 8 neighbours', () => {
+  const keys = members(MAX_VIEW_MEMBERS)
+  const ids = keys.map(k => b4a.toString(k.publicKey, 'hex'))
+  const c = clock()
+  const views = keys.map(k => new PresenceView({ state: stateFor(k, keys), identity: k, now: c.now }))
+  let seed = 7
+  const random = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n }
+  const edges = new Map(ids.map(id => [id, new Set()]))
+  keys.forEach((k, i) => {
+    const policy = new NeighbourPolicy({ self: ids[i], admin: () => ids[0], members: () => ids, random })
+    for (const p of policy.picks()) {
+      edges.get(ids[i]).add(p)
+      edges.get(p).add(ids[i])
+    }
+  })
+  // Several gossip rounds; each sends neighbours only what changed.
+  let rounds = 0
+  views.forEach((v, i) => v.own(new Array(ids.length).fill(0)))
+  for (; rounds < 10; rounds++) {
+    const sends = []
+    views.forEach((v, i) => {
+      for (const n of edges.get(ids[i])) sends.push([n, v.changesFor(n), ids[i]])
+    })
+    if (sends.every(([, claims]) => claims.length === 0)) break
+    for (const [to, claims, from] of sends) views[ids.indexOf(to)].ingest(claims, from)
+  }
+  for (const v of views) assert.deepEqual(v.absent(), [])
+  assert.ok(rounds <= 8, 'converged in ' + rounds + ' rounds')
+  // Every neighbour sees no repeat once converged.
+  for (const n of edges.get(ids[1])) assert.equal(views[1].changesFor(n).length, 0)
+})
+
+test('above 60 members everyone else counts as offline and claims stop spreading', () => {
+  const keys = members(MAX_VIEW_MEMBERS + 1)
+  const [me, other, third] = keys
+  const otherHex = b4a.toString(other.publicKey, 'hex')
+  const c = clock()
+  const view = new PresenceView({ state: stateFor(me, keys), identity: me, now: c.now })
+  assert.equal(view.fallback, true)
+  const theirs = new PresenceView({ state: stateFor(other, keys), identity: other, now: c.now })
+  view.ingest([theirs.own(new Array(keys.length).fill(0))], otherHex)
+  assert.equal(view.isOnline(otherHex), false)
+  assert.equal(view.absent().length, keys.length - 1)
+  view.own(new Array(keys.length).fill(0))
+  // Only our own claim goes to a neighbour, never a forwarded one.
+  const out = view.changesFor(b4a.toString(third.publicKey, 'hex'))
+  assert.deepEqual(out.map(cl => b4a.toString(cl.identity, 'hex')), [b4a.toString(me.publicKey, 'hex')])
+})
+
+test('neighbour picks: everyone in small groups, admin plus 7 in large ones', () => {
+  const ids = members(20).map(k => b4a.toString(k.publicKey, 'hex'))
+  const small = new NeighbourPolicy({ self: ids[1], admin: () => ids[0], members: () => ids.slice(0, 9) })
+  assert.equal(small.capped, false)
+  assert.equal(small.picks().size, 8)
+  assert.equal(small.shouldKeep(ids[5], false, 30), true)
+
+  const big = new NeighbourPolicy({ self: ids[1], admin: () => ids[0], members: () => ids })
+  assert.equal(big.capped, true)
+  const picks = big.picks()
+  assert.equal(picks.size, 8)
+  assert.ok(picks.has(ids[0]))
+  assert.ok(!picks.has(ids[1]))
+  const notPicked = ids.find(id => id !== ids[1] && !picks.has(id))
+  assert.equal(big.shouldKeep(notPicked, null, 3), true) // undecided until their picks arrive
+  assert.equal(big.shouldKeep(notPicked, false, 3), false)
+  assert.equal(big.shouldKeep(notPicked, true, 3), true)
+  assert.equal(big.shouldKeep(notPicked, true, 25), false) // over the hard cap
+
+  const admin = new NeighbourPolicy({ self: ids[0], admin: () => ids[0], members: () => ids })
+  assert.equal(admin.shouldKeep(ids[19], false, 99), true)
+
+  let changed = false
+  for (let i = 0; i < 10 && !changed; i++) {
+    big.redraw()
+    changed = [...big.picks()].some(id => !picks.has(id))
+  }
+  assert.ok(changed, 'a re-draw changes the picks')
+})
