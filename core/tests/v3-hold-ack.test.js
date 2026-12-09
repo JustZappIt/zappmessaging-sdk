@@ -216,3 +216,34 @@ test('hold start: the first block a pending recipient lacks, back to an earlier 
   await delivery._syncHold(rec, {}, entry)
   assert.equal(posted[1].start, 1, 'the blind peer must fetch what carol lacks')
 })
+
+test('a held core that grows past its declared budget gets a new hold with a larger one', async () => {
+  const { Delivery } = require('../lib/v3/delivery')
+  const posted = []
+  const client = { hold: async (body) => { posted.push(body) }, heldLength: () => 0 }
+  const self = hex(alice.publicKey)
+  const b = hex(bob.publicKey)
+  const entry = { key: hex(coreKey), core: { keyPair: writer, byteLength: 100 } }
+  const state = { id: 'c', members: new Map([[self, { current: { key: hex(coreKey) } }]]) }
+  const messenger = {
+    self,
+    identity: alice,
+    emit: () => {},
+    states: new Map([['c', state]]),
+    views: new Map(),
+    sessions: new Map(),
+    sync: { entry: () => entry }
+  }
+  const delivery = new Delivery({ messenger, client, kv: new MemoryKV(), now: () => NOW, timers: { setTimeout, clearTimeout, setInterval, clearInterval } })
+  delivery._upload = async () => {}
+  const rec = { conv: 'c', core: hex(coreKey), length: 5, need: { [b]: 5 }, known: {}, sticky: [], pending: [b], registered: false, start: 0, lastSeq: 0, sent: 0, delivered: 0, checks: [], failures: 0, dirty: true }
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].budget, hold.BUDGET_UNIT)
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 1, 'nothing changed')
+  entry.core.byteLength = hold.BUDGET_UNIT + 1
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 2)
+  assert.equal(posted[1].budget, 2 * hold.BUDGET_UNIT)
+})

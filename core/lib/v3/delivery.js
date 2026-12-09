@@ -287,6 +287,9 @@ class Delivery {
     rec.delivered = Math.max(rec.delivered, delivered)
     rec.sent = Math.max(rec.sent, sent, rec.delivered)
 
+    // The core grew past the budget the last hold declared: the blind peer
+    // refuses blocks beyond it, so declare a larger one.
+    if (rec.registered && entry && budgetFor(entry.core.byteLength) > (rec.budget || 0)) rec.dirty = true
     if (rec.dirty && this.client) await this._syncHold(rec, state, entry)
     else if (rec.registered && entry && this.client) await this._upload(rec, entry)
 
@@ -330,7 +333,8 @@ class Delivery {
     for (const r of rec.pending) start = Math.min(start, rec.known[r] || 0)
     const seq = Math.max(this.now(), rec.lastSeq + 1)
     const tokens = rec.pending.map(r => tokenHash(ackToken(this.m.identity, r, b4a.from(rec.core, 'hex'))))
-    const body = signHold(entry.core.keyPair, { seq, ts: this.now(), start, budget: budgetFor(entry.core.byteLength), tokens })
+    const budget = budgetFor(entry.core.byteLength)
+    const body = signHold(entry.core.keyPair, { seq, ts: this.now(), start, budget, tokens })
     try {
       await this.client.hold(body)
     } catch (err) {
@@ -343,6 +347,7 @@ class Delivery {
     }
     rec.lastSeq = seq
     rec.start = start
+    rec.budget = budget
     rec.failures = 0
     rec.dirty = false
     rec.registered = rec.pending.length > 0
