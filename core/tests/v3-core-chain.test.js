@@ -1,0 +1,105 @@
+'use strict'
+
+/**
+ * Core rotation followed from the records alone: a reader that only ever
+ * knew a writer's first core follows `next-core` to the next one, as a member
+ * catching up from any holder (another member, later the blind peer) would
+ * while the writer is offline. No network: two Corestores replicate over a
+ * local stream pair, and nothing but the cores' blocks passes between them.
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const Corestore = require('corestore')
+const crypto = require('hypercore-crypto')
+const b4a = require('b4a')
+const { Messenger, MemoryKV, records } = require('../lib/v3')
+const { until, inbox } = require('./helpers/v3-harness')
+const { FakeMailboxServer } = require('./helpers/v3-mailbox-server')
+
+function tmp (t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zapp-v3-chain-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('a reader that knows only the first core follows next-core records to the current one', async (t) => {
+  const server = new FakeMailboxServer()
+  const storeA = new Corestore(tmp(t))
+  const storeB = new Corestore(tmp(t))
+  const alice = crypto.keyPair()
+  const bob = crypto.keyPair()
+  const a = new Messenger({ identity: alice, store: storeA, kv: new MemoryKV(), mailbox: server.transport() })
+  const b = new Messenger({ identity: bob, store: storeB, kv: new MemoryKV(), mailbox: server.transport() })
+  t.after(async () => {
+    await a.close()
+    await b.close()
+    await storeA.close()
+    await storeB.close()
+  })
+  await a.ready()
+  await b.ready()
+
+  const conv = await a.startDirect(b4a.toString(bob.publicKey, 'hex'))
+  await b.drainMailbox() // b learns a's first core from the sealed invite
+  const firstCore = b.conversation(conv).members.get(b4a.toString(alice.publicKey, 'hex')).current.key
+
+  await a.send(conv, { n: 1 })
+  await a.rotateCore(conv)
+  await a.send(conv, { n: 2 })
+  await a.rotateCore(conv)
+  await a.send(conv, { n: 3 })
+
+  const bIn = inbox(b)
+  const s1 = storeA.replicate(true)
+  const s2 = storeB.replicate(false)
+  s1.pipe(s2).pipe(s1)
+  t.after(() => { s1.destroy(); s2.destroy() })
+
+  await until(() => bIn.length === 3, { what: 'all three messages across two rotations' })
+  assert.deepEqual(bIn.map(m => m.body.n), [1, 2, 3])
+  const member = b.conversation(conv).members.get(b4a.toString(alice.publicKey, 'hex'))
+  assert.equal(member.current.key, bIn[2].coreKey)
+  assert.deepEqual(member.previous.map(p => p.key), [bIn[1].coreKey, firstCore])
+  assert.equal(bIn[0].coreKey, firstCore)
+})
+
+test('a next-core record pointing at a core the writer did not sign is ignored', async (t) => {
+  const server = new FakeMailboxServer()
+  const storeA = new Corestore(tmp(t))
+  const storeB = new Corestore(tmp(t))
+  const alice = crypto.keyPair()
+  const bob = crypto.keyPair()
+  const mallory = crypto.keyPair()
+  const a = new Messenger({ identity: alice, store: storeA, mailbox: server.transport() })
+  const b = new Messenger({ identity: bob, store: storeB, mailbox: server.transport() })
+  t.after(async () => {
+    await a.close()
+    await b.close()
+    await storeA.close()
+    await storeB.close()
+  })
+  await a.ready()
+  await b.ready()
+  const conv = await a.startDirect(b4a.toString(bob.publicKey, 'hex'))
+  await b.drainMailbox()
+
+  // Alice's core carries a next-core binding signed by someone else.
+  const state = a.conversation(conv)
+  const forged = records.signCoreBinding(mallory, state.ctx, crypto.keyPair(b4a.alloc(32, 5)))
+  await a.sync.append(state, { v: 3, t: 'next-core', ts: Date.now(), core: forged })
+  await a.send(conv, { n: 1 })
+
+  const bIn = inbox(b)
+  const s1 = storeA.replicate(true)
+  const s2 = storeB.replicate(false)
+  s1.pipe(s2).pipe(s1)
+  t.after(() => { s1.destroy(); s2.destroy() })
+  await until(() => bIn.length === 1, { what: 'the message after the forged record' })
+  const member = b.conversation(conv).members.get(b4a.toString(alice.publicKey, 'hex'))
+  assert.equal(member.current.key, bIn[0].coreKey)
+  assert.equal(member.previous.length, 0)
+})

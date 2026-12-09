@@ -53,6 +53,7 @@
     "hypercore-storage": "2.8.0",
     "hyperdht-address": "^1.1.1",
     "hyperswarm": "^4.17.0",
+    "protomux": "3.10.1",
     "protomux-rpc": "1.7.1",
     "sodium-universal": "^5.0.1",
     "streamx": "2.25.0"
@@ -60,6 +61,7 @@
   "devDependencies": {
     "bare-link": "^3.0.0",
     "bare-pack": "^2.0.0",
+    "hyperdht": "6.33.0",
     "fake-indexeddb": "6.2.9"
   }
 }
