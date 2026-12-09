@@ -87,6 +87,31 @@ test('group: a late joiner gets the roster with cores; members learn its core fr
   await until(() => cIn.some(m => m.from === owner.hex && m.body.n === 1), { what: 'history for the joiner' })
 })
 
+test('group: a joiner after a rotation keeps the member\'s newest core as current', async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  const owner = await h.createPeer()
+  const a = await h.createPeer()
+  const conv = await formGroup(owner, [a])
+  await a.messenger.send(conv, { n: 1 })
+  await a.messenger.rotateCore(conv)
+  await a.messenger.send(conv, { n: 2 })
+  const aCurrent = a.messenger.conversation(conv).members.get(a.hex).current.key
+  await until(() => owner.messenger.conversation(conv).members.get(a.hex).current.key === aCurrent, { what: 'owner follows the rotation' })
+
+  // The invite carries a's newest core; the owner's older group_member_added
+  // record for a (with a's first core) must not roll it back.
+  const c = await h.createPeer()
+  const cIn = inbox(c.messenger)
+  await owner.messenger.inviteToGroup(conv, c.hex)
+  await c.messenger.drainMailbox()
+  await owner.messenger.drainMailbox()
+  await until(() => cIn.filter(m => m.from === a.hex).length === 2, { what: 'both of a\'s messages at the joiner' })
+  const seen = c.messenger.conversation(conv)
+  assert.equal(seen.members.get(a.hex).current.key, aCurrent)
+  assert.ok(b4a.equals(seen.rosterHash(), owner.messenger.conversation(conv).rosterHash()))
+})
+
 test('group: removal drops the member everywhere and tells it', async (t) => {
   const h = await createHarness()
   t.after(() => h.teardown())

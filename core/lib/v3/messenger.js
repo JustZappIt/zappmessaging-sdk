@@ -347,20 +347,34 @@ class Messenger extends EventEmitter {
       this.emit('message', { conversationId: state.id, from: writer, id: record.id, ts: record.ts, body: record.body, coreKey, seq })
       return
     }
-    this._onControlRecord(state, writer, record).catch(err => this.emit('warning', err))
+    this._onControlRecord(state, writer, coreKey, record).catch(err => this.emit('warning', err))
   }
 
-  async _onControlRecord (state, writer, record) {
+  async _onControlRecord (state, writer, coreKey, record) {
     if (record.t === RECORD.NEXT_CORE) {
-      if (state.setCore(writer, record.core) === 'new') await this._coreLearned(state, writer)
+      // Only the current core's successor becomes current. A previous core's
+      // successor is history we may still need, never newer than what we have.
+      const current = state.members.get(writer)?.current
+      const learned = current && current.key === coreKey
+        ? state.setCore(writer, record.core) === 'new'
+        : state.addPreviousCore(writer, record.core)
+      if (learned) await this._coreLearned(state, writer)
       return
     }
     // Membership records count only from the owner's own cores.
     if (state.kind !== 'group' || writer !== state.owner || state.isOwner()) return
     if (record.t === RECORD.MEMBER_ADDED) {
       const added = state.addMember(record.member, { name: record.name })
-      const core = record.core ? state.setCore(record.member, record.core) : 'same'
-      if (added || core === 'new') await this._coreLearned(state, record.member)
+      // The record names the core the member joined with. If we already know a
+      // current core (an invite, the member itself, a next-core), that one is
+      // as new or newer: keep it, and keep the joined-with core as history.
+      let learned = added
+      if (record.core) {
+        learned = (state.members.get(record.member).current
+          ? state.addPreviousCore(record.member, record.core)
+          : state.setCore(record.member, record.core) === 'new') || learned
+      }
+      if (learned) await this._coreLearned(state, record.member)
     } else if (record.t === RECORD.MEMBER_REMOVED) {
       if (record.member === this.self) {
         this.emit('removed', { conversationId: state.id })
