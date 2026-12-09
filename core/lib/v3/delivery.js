@@ -235,15 +235,24 @@ class Delivery {
     if (due.length) {
       rec.checks = rec.checks.filter(c => c.at > now)
       const late = new Set()
+      let again = 0
       for (const check of due) {
         for (const r of recipients) {
           if (rec.sticky.includes(r)) continue // a removed member: only when absent at the append
           const target = Math.min(check.length, rec.need[r])
           if (has(r, target)) continue
-          if (view && isCurrent && view.reached(r, this.self, target)) continue
+          if (view && isCurrent && view.reached(r, this.self, target)) {
+            // Reached through a neighbour only: that holds while it lasts (a
+            // claim outlives its connection by up to 30 s, and a neighbour may
+            // lie about what it holds). Look again until r's own claim shows
+            // the blocks, or r drops out of the view and is registered.
+            again = Math.max(again, check.length)
+            continue
+          }
           late.add(r)
         }
       }
+      if (again) rec.checks.push({ at: now + this.tickMs, length: again })
       if (late.size) this._register(state, rec, [...late])
     }
 

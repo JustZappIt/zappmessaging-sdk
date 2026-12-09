@@ -136,3 +136,27 @@ test('Delivered once the recipient comes back and its claim shows the block; the
   await until(() => h.blind.log.holds.some(x => x.core === sent.coreKey && x.tokens.length === 0), { what: 'release', timeout: 30000 })
   assert.ok(!h.blind.records.has(sent.coreKey))
 })
+
+test('a recipient that leaves right after a message is registered once its last claim goes stale', async (t) => {
+  const h = await createHarness({ blindPeer: true })
+  t.after(() => h.teardown())
+  const { a, b, conv } = await dmPair(h)
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  const bIn = inbox(b.messenger)
+  const first = await a.messenger.send(conv, { text: 'one' })
+  await until(() => bIn.length === 1, { what: 'first message' })
+  await until(() => a.messenger.deliveryState(first.coreKey, first.seq) === 'delivered', { what: 'Delivered' })
+
+  // B closes its tab. Its last claim, which names A as a neighbour, stays
+  // fresh for up to 30 s, so the 30 s check finds B "reached".
+  await b.stop()
+  const sent = await a.messenger.send(conv, { text: 'two' })
+  await new Promise(resolve => setTimeout(resolve, 2500))
+  assert.equal(h.blind.log.holds.length, 0, 'reached through its own neighbour A, for now')
+
+  // B's claim goes stale (time compressed on A's view): the check runs again
+  // and registers B, instead of having been spent on the first look.
+  const view = a.messenger.view(conv)
+  view.now = () => Date.now() + 31 * 1000
+  await until(() => h.blind.log.holds.some(x => x.core === sent.coreKey && x.tokens.length === 1), { what: 'B registered' })
+})
