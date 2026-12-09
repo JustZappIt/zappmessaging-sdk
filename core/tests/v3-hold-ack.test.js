@@ -1,0 +1,198 @@
+'use strict'
+
+/**
+ * The blind peer's v3 API, client and server checks (plan b2 points 6-9,
+ * plan l scenario 6 and T-15): derived ack tokens, the manifest-carrying
+ * signed hold with `ts`, forged holds and acks refused, replay after a purge
+ * refused, addCore only after a hold, and the jittered ack queue.
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const crypto = require('hypercore-crypto')
+const Hypercore = require('hypercore')
+const b4a = require('b4a')
+const c = require('compact-encoding')
+const messages = require('hypercore/lib/messages')
+const Verifier = require('hypercore/lib/verifier')
+const hold = require('../lib/v3/hold')
+const { ackToken, tokenHash } = require('../lib/v3/ack-tokens')
+const { AckQueue, MAX_DELAY_MS, MAX_ATTEMPTS } = require('../lib/v3/ack-queue')
+const { BlindPeerClient } = require('../lib/v3/blind-peer-client')
+const { MemoryKV } = require('../lib/v3/memory-kv')
+const { FakeBlindPeer } = require('./helpers/v3-blind-peer')
+
+const NOW = Date.UTC(2026, 11, 9, 12)
+const writer = crypto.keyPair(b4a.alloc(32, 1))
+const alice = crypto.keyPair(b4a.alloc(32, 2))
+const bob = crypto.keyPair(b4a.alloc(32, 3))
+const hex = (b) => b4a.toString(b, 'hex')
+const coreKey = Hypercore.key(writer.publicKey, { version: 1 })
+
+function signed (overrides = {}) {
+  return hold.signHold(writer, { seq: NOW, ts: NOW, start: 0, budget: hold.BUDGET_UNIT, tokens: [tokenHash(ackToken(alice, hex(bob.publicKey), coreKey))], ...overrides })
+}
+
+test('ack tokens: both ends derive the same token, bound to the core and the pair', () => {
+  const t1 = ackToken(alice, hex(bob.publicKey), coreKey)
+  assert.ok(b4a.equals(t1, ackToken(bob, hex(alice.publicKey), coreKey)))
+  assert.ok(!b4a.equals(t1, ackToken(alice, hex(bob.publicKey), b4a.alloc(32, 9))), 'another core, another token')
+  assert.ok(!b4a.equals(t1, ackToken(alice, hex(writer.publicKey), coreKey)), 'another pair, another token')
+  assert.ok(!b4a.equals(tokenHash(t1), t1))
+})
+
+test('hold: a valid hold verifies, carrying its manifest', () => {
+  const body = signed()
+  const parsed = hold.verifyHold(body, { now: NOW })
+  assert.equal(parsed.core, hex(coreKey))
+  assert.equal(parsed.signer, hex(writer.publicKey))
+  assert.equal(body.manifest, b4a.toString(hold.manifestFor(writer.publicKey), 'base64'))
+})
+
+test('hold: forged, tampered or unsupported holds are refused', () => {
+  const body = signed()
+  const now = { now: NOW }
+  // Signed by someone else's key under the writer's manifest.
+  const other = crypto.keyPair()
+  const forged = hold.signHold(other, { seq: NOW, ts: NOW, start: 0, budget: hold.BUDGET_UNIT, tokens: [] })
+  assert.throws(() => hold.verifyHold({ ...forged, core: body.core, manifest: body.manifest }, now), /signature/)
+  // Another manifest for the same core key.
+  assert.throws(() => hold.verifyHold({ ...body, manifest: forged.manifest }, now), /hash to the core/)
+  // Tampered fields.
+  for (const field of ['seq', 'ts', 'start', 'budget']) {
+    assert.throws(() => hold.verifyHold({ ...body, [field]: body[field] + 1 }, now), /signature/, field)
+  }
+  assert.throws(() => hold.verifyHold({ ...body, tokens: [] }, now), /signature/)
+  assert.throws(() => hold.verifyHold({ ...body, tokens: [body.tokens[0], body.tokens[0]] }, now), /duplicate/)
+  assert.throws(() => hold.verifyHold({ ...body, budget: hold.MAX_BUDGET + 1 }, now), /budget/)
+  // A manifest that isn't quorum 1 with one ed25519 signer.
+  const two = Verifier.createManifest({ version: 1, quorum: 2, signers: [{ publicKey: writer.publicKey }, { publicKey: other.publicKey }] })
+  const twoKey = Hypercore.key(two)
+  assert.throws(() => hold.verifyHold({ ...body, core: hex(twoKey), manifest: b4a.toString(c.encode(messages.manifest, two), 'base64') }, now), /quorum 1/)
+  // ts: more than 10 minutes old, or from the future.
+  assert.throws(() => hold.verifyHold(body, { now: NOW + hold.HOLD_MAX_AGE_MS + 1 }), /stale/)
+  assert.throws(() => hold.verifyHold(body, { now: NOW - 3 * 60 * 1000 }), /stale/)
+  // seq must beat the last one.
+  assert.throws(() => hold.verifyHold(body, { now: NOW, lastSeq: NOW }), /replayed/)
+  assert.ok(hold.verifyHold(body, { now: NOW, lastSeq: NOW - 1 }))
+})
+
+test('T-15: an old signed hold after a purge is refused, by its seq and by its ts', async (t) => {
+  let now = NOW
+  const bp = new FakeBlindPeer({ now: () => now })
+  t.after(() => bp.close())
+  const client = new BlindPeerClient(bp.transport())
+  const first = signed()
+  await client.hold(first)
+  // The writer releases the core; the blind peer purges it, keeping a stub.
+  await client.hold(signed({ seq: NOW + 1, ts: NOW + 1, tokens: [] }))
+  assert.ok(!bp.records.has(first.core))
+  assert.equal(bp.stubs.get(first.core), NOW + 1)
+  // Replaying the first hold within 10 minutes: refused by seq.
+  await assert.rejects(client.hold(first), (err) => err.status === 403 && /replayed/.test(err.message))
+  // Replaying it later: refused by ts, whatever the stub says.
+  now = NOW + hold.HOLD_MAX_AGE_MS + 1
+  bp.stubs.clear()
+  await assert.rejects(client.hold(first), /stale/)
+  assert.ok(!bp.records.has(first.core))
+})
+
+test('acks: only a held token is accepted; addCore only after a hold', async (t) => {
+  const bp = new FakeBlindPeer({ now: () => NOW })
+  t.after(() => bp.close())
+  const client = new BlindPeerClient(bp.transport())
+  const link = await client.connect(crypto.keyPair())
+  t.after(() => link.close())
+  await assert.rejects(link.addCore(coreKey), /no valid hold/)
+
+  await client.hold(signed())
+  await link.addCore(coreKey)
+  const good = ackToken(bob, hex(alice.publicKey), coreKey)
+  await assert.rejects(client.ack(hold.ackBody(coreKey, 1, ackToken(bob, hex(writer.publicKey), coreKey))), /not held/)
+  await assert.rejects(client.ack(hold.ackBody(coreKey, 1, crypto.randomBytes(32))), /not held/)
+  await assert.rejects(client.ack(hold.ackBody(b4a.alloc(32, 5), 1, good)), /not held/, 'a token is bound to its core')
+  await client.ack(hold.ackBody(coreKey, 1, good))
+  assert.equal(bp.log.acks.length, 1)
+  assert.ok(BlindPeerClient.refused(Object.assign(new Error('x'), { status: 403 })))
+  assert.ok(!BlindPeerClient.refused(new Error('network')))
+})
+
+function fakeTimers () {
+  const t = { now: 0, list: [] }
+  t.setTimeout = (fn, ms) => { const h = { at: t.now + ms, fn }; t.list.push(h); return h }
+  t.clearTimeout = (h) => { t.list = t.list.filter(x => x !== h) }
+  t.advance = async (ms) => {
+    const end = t.now + ms
+    for (;;) {
+      t.list.sort((a, b) => a.at - b.at)
+      const next = t.list[0]
+      if (!next || next.at > end) break
+      t.list.shift()
+      t.now = next.at
+      next.fn()
+      for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+    }
+    t.now = end
+  }
+  return t
+}
+
+test('ack queue: one ack per core, each after its own random delay in [0, 10 min), never batched', async () => {
+  const timers = fakeTimers()
+  const sent = []
+  const client = { ack: async (body) => { sent.push({ ...body, at: timers.now }) } }
+  const delays = [540000, 12000, 300000]
+  const queue = new AckQueue({ client, kv: new MemoryKV(), now: () => timers.now, timers, delay: () => delays.shift() })
+  await queue.ready()
+  const cores = [b4a.alloc(32, 1), b4a.alloc(32, 2), b4a.alloc(32, 3)]
+  for (const core of cores) await queue.enqueue(core, 1, crypto.randomBytes(32))
+  // A newer length for the same core replaces the queued one.
+  await queue.enqueue(cores[0], 4, crypto.randomBytes(32))
+  await timers.advance(MAX_DELAY_MS)
+  assert.deepEqual(sent.map(s => [s.core, s.length, s.at]), [
+    [hex(cores[1]), 1, 12000],
+    [hex(cores[2]), 1, 300000],
+    [hex(cores[0]), 4, 540000]
+  ])
+  assert.equal(queue.pending().length, 0)
+})
+
+test('ack queue: the default delays spread over [0, 10 min)', () => {
+  const queue = new AckQueue({ client: {}, kv: new MemoryKV() })
+  const samples = Array.from({ length: 400 }, () => queue.delay())
+  assert.ok(samples.every(d => d >= 0 && d < MAX_DELAY_MS))
+  const buckets = new Set(samples.map(d => Math.floor(d / 60000)))
+  assert.ok(buckets.size >= 9, 'spread across the window, got ' + buckets.size + ' minute buckets')
+})
+
+test('ack queue: a network failure is retried after a fresh delay; a refusal or MAX_ATTEMPTS drops it; it survives a restart', async () => {
+  const timers = fakeTimers()
+  const kv = new MemoryKV()
+  let mode = 'down'
+  const calls = []
+  const client = {
+    ack: async (body) => {
+      calls.push(timers.now)
+      if (mode === 'down') throw new Error('network')
+      if (mode === 'refuse') throw Object.assign(new Error('not held'), { status: 403 })
+    }
+  }
+  const queue = new AckQueue({ client, kv, now: () => timers.now, timers, delay: () => 1000 })
+  await queue.enqueue(b4a.alloc(32, 1), 1, crypto.randomBytes(32))
+  await timers.advance(2500)
+  assert.equal(calls.length, 2)
+  queue.close()
+
+  // Restart: the queued ack is still there and goes out.
+  const again = new AckQueue({ client, kv, now: () => timers.now, timers, delay: () => 1000 })
+  await again.ready()
+  assert.equal(again.pending().length, 1)
+  mode = 'refuse'
+  await timers.advance(5000)
+  assert.equal(again.pending().length, 0, 'refused: dropped')
+
+  mode = 'down'
+  await again.enqueue(b4a.alloc(32, 2), 1, crypto.randomBytes(32))
+  await timers.advance(1000 * (MAX_ATTEMPTS + 2))
+  assert.equal(again.pending().length, 0, 'gave up after MAX_ATTEMPTS')
+})
