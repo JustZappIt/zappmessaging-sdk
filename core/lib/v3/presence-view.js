@@ -85,7 +85,9 @@ class PresenceView {
       const hops = Number.isSafeInteger(c.hops) && c.hops >= 0 ? c.hops + 1 : MAX_HOPS + 1
       if (hops > MAX_HOPS) continue
       const existing = this._claims.get(id)
-      if (existing && existing.claim.ts >= c.ts) continue
+      // The same claim over a shorter path replaces a copy whose unsigned hop
+      // count a neighbour inflated to stop us forwarding it.
+      if (existing && (existing.claim.ts > c.ts || (existing.claim.ts === c.ts && existing.claim.hops <= hops))) continue
       if (!verifyClaim(c, this.state.ctx)) continue
       this._claims.set(id, {
         claim: { identity: c.identity, ts: c.ts, rosterHash: c.rosterHash, lengths: c.lengths.slice(), sig: c.sig, hops },

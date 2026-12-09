@@ -65,6 +65,25 @@ test('a liar can drop claims but never invent one', () => {
   assert.deepEqual(view.absent().sort(), keys.slice(1).map(k => b4a.toString(k.publicKey, 'hex')).sort())
 })
 
+test('a neighbour inflating hops cannot stop a claim travelling on', () => {
+  const keys = members(4)
+  const [me, liar, victim, next] = keys
+  const hexOf = (k) => b4a.toString(k.publicKey, 'hex')
+  const c = clock()
+  const view = new PresenceView({ state: stateFor(me, keys), identity: me, now: c.now })
+  const theirs = new PresenceView({ state: stateFor(victim, keys), identity: victim, now: c.now })
+  const claim = theirs.own([0, 0, 0, 0])
+  // The liar forwards the victim's claim first, one hop short of the limit.
+  assert.equal(view.ingest([{ ...claim, hops: 15 }], hexOf(liar)), 1)
+  assert.deepEqual(view.changesFor(hexOf(next)), [])
+  // The honest copy still gets through, and is forwarded.
+  assert.equal(view.ingest([claim], hexOf(victim)), 1)
+  assert.equal(view.ingest([claim], hexOf(victim)), 0)
+  const out = view.changesFor(hexOf(next))
+  assert.equal(out.length, 1)
+  assert.equal(out[0].hops, 1)
+})
+
 test('online means a claim within 30 s; gone after 60 s; newer claims win', () => {
   const keys = members(3)
   const [me, other] = keys
