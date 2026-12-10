@@ -72,6 +72,7 @@ class CoreSync {
       valueEncoding: 'json'
     })
     await core.ready()
+    if (await this._deletedMeanwhile(state, core)) throw new Error('v3: conversation deleted')
     const key = b4a.toString(core.key, 'hex')
     if (!state.rotation.startedAt) state.rotation.startedAt = this.now()
     const entry = this._track(state, key, core, this.self, true)
@@ -94,6 +95,7 @@ class CoreSync {
     if (!encryptionKey) return null
     const core = this.store.get({ name: this.writerName(state, index), encryption: { key: encryptionKey }, valueEncoding: 'json' })
     await core.ready()
+    if (await this._deletedMeanwhile(state, core)) return null
     return this._track(state, b4a.toString(core.key, 'hex'), core, this.self, true)
   }
 
@@ -129,6 +131,7 @@ class CoreSync {
       valueEncoding: 'json'
     })
     await core.ready()
+    if (await this._deletedMeanwhile(state, core)) return null
     if (core.writable) {
       // Somebody announced one of our own cores as theirs.
       await core.close()
@@ -144,6 +147,16 @@ class CoreSync {
     })
     this._drain(entry)
     return entry
+  }
+
+  /**
+   * The conversation was deleted while this core opened: close it untracked,
+   * or the delete's purge finds a session open (and it would stay open).
+   */
+  async _deletedMeanwhile (state, core) {
+    if (!state.deleted) return false
+    await core.close().catch(() => {})
+    return true
   }
 
   _track (state, key, core, writer, writable) {

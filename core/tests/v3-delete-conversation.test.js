@@ -167,6 +167,33 @@ test('delete: a crash between its first two writes leaves it either done at the 
   }
 })
 
+test('delete: a core still opening when the delete begins is closed, not tracked, and purged', { timeout: 90000 }, async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  const { a, b, conv } = await dmPair(h)
+  await b.messenger.send(conv, { text: 'x' })
+  const state = a.messenger.conversation(conv)
+  const key = state.members.get(b.hex).current.key
+  await a.messenger.sync.closeCores([key]) // untracked, as after a restart
+
+  // Each opens its core synchronously, then awaits ready(); the delete marks
+  // the state in between (deletion.js _erase), and may already have closed
+  // and listed what was tracked.
+  const opening = [
+    a.messenger.sync.openRemote(state, b.hex, key),
+    a.messenger.sync.openWriter(state, 0, 0),
+    a.messenger.sync.ensureWriter(state).then(() => 'opened', (err) => err.message)
+  ]
+  state.deleted = true
+  assert.deepEqual(await Promise.all(opening), [null, null, 'v3: conversation deleted'])
+  assert.equal(a.messenger.sync.entry(key), null, 'not tracked')
+  const dk = hcrypto.discoveryKey(b4a.from(key, 'hex'))
+  assert.ok(!a.store.cores.resume(b4a.toString(dk, 'hex'))?.hasSession(), 'no session left open')
+  await a.messenger.deleteConversation(conv)
+  assert.deepEqual(await stored(a.store, [key]), [])
+  assert.deepEqual(await storedWriters(a.store, conv), [])
+})
+
 test('delete: a new invite from the same contact is held as pending until the user accepts it', { timeout: 90000 }, async (t) => {
   const h = await createHarness()
   t.after(() => h.teardown())
