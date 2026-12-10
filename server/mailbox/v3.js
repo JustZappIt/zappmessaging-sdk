@@ -68,6 +68,7 @@ class MailboxV3 {
     this.metrics = metrics
     this.now = now
     this.reads = new KeyedLimiter({ ratePerMinute: config.readsPerIdentityPerMinute, maxKeys: 50000, now })
+    this.deposits = new KeyedLimiter({ ratePerMinute: config.v3DepositsPerMinute, maxKeys: 1, now })
   }
 
   deposit (body, source) {
@@ -79,6 +80,11 @@ class MailboxV3 {
     } catch (err) {
       this.metrics.inc('v3.pow')
       throw new ApiError(403, err.message, { powBits: this.config.powBits })
+    }
+    // Shared by every depositor, so charged only once the work is done.
+    if (!this.deposits.take('*')) {
+      this.metrics.inc('v3.depositLimited')
+      throw new ApiError(429, 'mailbox: rate limited')
     }
     const { id, duplicate } = this._store(() => this.store.putV3(body.to, box, source))
     this.metrics.inc(duplicate ? 'v3.duplicate' : 'v3.stored')

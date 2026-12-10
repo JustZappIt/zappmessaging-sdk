@@ -59,10 +59,11 @@ function sourceAddress (address) {
  * @param {() => number} [o.now]
  */
 function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now }) {
-  // One ceiling for the phones' routes, as before M7, and one of the same
-  // size for the web's: a flood of web requests must not 429 the phones.
+  // One ceiling for the phones' routes, as before M7, and an overload guard
+  // for the web's: a flood of web requests must not 429 the phones, and junk
+  // must not 429 the web (deposits have their own limit, after the work).
   const allowV1 = aggregateLimiter(config.maxHttpRequestsPerMinute, now)
-  const allowV3 = aggregateLimiter(config.maxHttpRequestsPerMinute, now)
+  const allowV3 = aggregateLimiter(config.maxV3RequestsPerMinute, now)
   const origins = new Set(config.corsOrigins)
   const salt = crypto.randomBytes(32)
 

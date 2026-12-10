@@ -159,7 +159,7 @@ test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
 })
 
 test('M7 the web routes have their own aggregate limit, so a web flood can\'t 429 the phones', async t => {
-  const env = await startMailbox(t, { config: { maxHttpRequestsPerMinute: 3 } })
+  const env = await startMailbox(t, { config: { maxHttpRequestsPerMinute: 3, maxV3RequestsPerMinute: 3 } })
   for (let i = 0; i < 3; i++) assert.equal((await env.post('/v3/list', {})).status, 400)
   assert.equal((await env.post('/v3/list', {})).status, 429)
   assert.equal((await env.post('/put', {})).status, 400, 'a phone is still answered')
@@ -334,4 +334,31 @@ test('M7 logs and disk carry no address, recipient, identity or body', async t =
   const files = fs.readdirSync(path.join(env.dir, 'v3')).map(f => fs.readFileSync(path.join(env.dir, 'v3', f), 'utf8')).join('')
   assert.ok(!files.includes(ip) && !files.includes('source'), 'nothing about the depositor is written')
   assert.ok(!files.includes(b4a.toString(alice.publicKey, 'hex')) && !files.includes(b4a.toString(bob.publicKey, 'hex')))
+})
+
+test('SR: a flood of junk can\'t 429 the web\'s deposits and reads; deposits share a limit charged after the work', async t => {
+  const env = await startMailbox(t, { config: { v3DepositsPerMinute: 3 } })
+  const alice = hcrypto.keyPair()
+  const bob = hcrypto.keyPair()
+  const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+  const deposit = async (bits = 4) => {
+    const sealed = mb.sealEnvelope(alice, bob.publicKey, { t: 'dm', n: hcrypto.randomBytes(8).toString('hex') })
+    return env.post('/v3/put', { v: 3, to, box: sealed.toString('base64'), pow: await pow.stampDeposit(sealed, to, { bits }) })
+  }
+  // One client, 700 junk requests: more than the old 600 a minute.
+  for (let i = 0; i < 14; i++) await Promise.all(Array.from({ length: 50 }, () => env.post('/v3/list', {})))
+  assert.equal((await deposit()).status, 200)
+  const list = await env.post('/v3/list', mb.createAuthRequest(bob, 'list'))
+  assert.equal(list.status, 200)
+  // Unstamped deposits don't spend the deposit limit; stamped ones do.
+  for (let i = 0; i < 4; i++) assert.equal((await deposit(0)).status, 403)
+  assert.deepEqual([(await deposit()).status, (await deposit()).status, (await deposit()).status], [200, 200, 429])
+  assert.equal((await env.post('/v3/list', mb.createAuthRequest(bob, 'list'))).status, 200, 'reads are not charged')
+})
+
+test('SR: the nonce table outlives what the HTTP limits let through', () => {
+  const { nonceTableSize } = require('../../server/invite-mailbox')
+  const { resolve } = require('../../server/mailbox/config')
+  assert.ok(nonceTableSize(resolve({}), 10 * 60 * 1000) >= 10 * (600 + 12000))
+  assert.ok(nonceTableSize(resolve({ maxV3RequestsPerMinute: 60000 }), 10 * 60 * 1000) >= 10 * 60600)
 })

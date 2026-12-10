@@ -42,7 +42,9 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `INVITE_MAILBOX_DIR` | `$BLIND_PEER_STORAGE/invite-mailbox` | One JSON file per mailbox: phones' v1 at the top, the web's v3 under `v3/` |
 | `INVITE_MAILBOX_HTTP_PORT` | `49739` | Mailbox HTTP listener |
 | `INVITE_MAILBOX_HTTP_HOST` | `127.0.0.1` | Keep on loopback; terminate TLS in front |
-| `INVITE_MAILBOX_MAX_RPM` | `600` | Aggregate HTTP request ceiling, once for the phones' v1 routes and once for the web's v3 routes |
+| `INVITE_MAILBOX_MAX_RPM` | `600` | Aggregate HTTP request ceiling for the phones' v1 routes |
+| `INVITE_MAILBOX_V3_MAX_RPM` | `12000` | Overload guard over the web's v3 routes, before any check. Not a fairness limit: every web user shares the Nym exits, so a ceiling near honest load lets one client 429 them all. The nonce table grows with it |
+| `INVITE_MAILBOX_V3_DEPOSITS_RPM` | `600` | v3 deposits, charged after the proof of work; signed reads keep their per-identity limit only |
 | `INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT` | `262144` | Byte budget per v1 (phone) mailbox |
 | `INVITE_MAILBOX_V3_MAX_BYTES_PER_RECIPIENT` | `1048576` | Byte budget per v3 mailbox: ten full 96 KiB group invites |
 | `INVITE_MAILBOX_DAILY_DEPOSITS` | `50` | Deposits one source may make to one mailbox per day |
