@@ -1,0 +1,20 @@
+# /etc/wireguard/wg0.conf on the Orange Pi (mode 0600). The Pi dials out to the
+# relay box, so the home router needs no open port and the home IP is never
+# published. Lines marked OWNER need the owner's values.
+
+[Interface]
+Address = 10.66.0.2/32
+# OWNER: generate on the Pi: wg genkey | tee /etc/wireguard/pi.key | wg pubkey
+PrivateKey = OWNER-SUPPLIES-THE-PI-PRIVATE-KEY
+
+[Peer]
+# The relay box.
+# OWNER: the relay box's WireGuard public key and public address.
+PublicKey = OWNER-SUPPLIES-THE-RELAY-PUBLIC-KEY
+Endpoint = OWNER-SUPPLIES-RELAY-HOST:51820
+# Full tunnel (recommended): the Pi's outbound pushes leave through the relay
+# box too, so FCM, Apple and Mozilla see the relay's address as the sender,
+# not the home IP. wg-quick keeps the LAN reachable. For a tunnel used only for
+# inbound API traffic, set AllowedIPs = 10.66.0.1/32 instead.
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 25

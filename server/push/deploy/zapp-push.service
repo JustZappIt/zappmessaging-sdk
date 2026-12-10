@@ -1,0 +1,52 @@
+# /etc/systemd/system/zapp-push.service: the Zapp Web Push sender on the Orange Pi.
+# Install steps: server/push/README.md. It needs Node 20 or newer (arm64) at /usr/bin/node.
+
+[Unit]
+Description=Zapp Web Push sender
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target wg-quick@wg0.service
+
+[Service]
+Type=simple
+User=zapp-push
+Group=zapp-push
+EnvironmentFile=/etc/zapp-push/push.env
+ExecStart=/usr/bin/node /opt/zapp-push/index.js
+Restart=on-failure
+RestartSec=5
+# Writes only aggregate lines (counts); never an IP, endpoint, token or key.
+StandardOutput=journal
+StandardError=journal
+
+StateDirectory=zapp-push
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening: no privileges, read-only system, its own state directory only.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadOnlyPaths=/etc/zapp-push /opt/zapp-push
+
+# Bounded resources (the server bounds its own memory too).
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
