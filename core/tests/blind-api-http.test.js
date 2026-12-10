@@ -91,7 +91,9 @@ test('fuzz: garbage on every route and on the socket is answered, and the server
       for (const value of weird) {
         const body = { ...good, [field]: value }
         const r = await call(bp, route, { body: JSON.stringify(body) })
-        assert.ok([400, 403, 413, 429].includes(r.status), route + ' ' + field + ' → ' + r.status)
+        // A field the hold doesn't sign leaves it valid: accepted once, then a replay.
+        const extra = route === 'v3/blind/hold' && !fields.includes(field)
+        assert.ok([400, 403, 413, 429].includes(r.status) || (extra && r.status === 200), route + ' ' + field + ' → ' + r.status)
         n++
       }
     }
@@ -105,7 +107,7 @@ test('fuzz: garbage on every route and on the socket is answered, and the server
     await raw(bp, payload)
   }
   assert.equal(bp.api.metrics().counters['http.500'] || 0, 0, 'no request reached the 500 path')
-  // The fuzzed core is past its per-core hold limit by now; another is served.
+  // Another core is served after all that.
   const fresh = await writerCore(t, 1)
   const ok = await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, fresh.core, { tokens: [crypto.randomBytes(32)] })) })
   assert.equal(ok.status, 200, 'still serving')

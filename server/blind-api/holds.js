@@ -78,7 +78,6 @@ class HoldService {
       throw new ApiError(400, 'hold: bad core')
     }
     const core = body.core
-    if (!this.limits.holds.take(core)) throw this._limited('hold')
     return this.mutex.run(core, () => this._hold(core, body))
   }
 
@@ -94,6 +93,9 @@ class HoldService {
       this.metrics.inc('holdRefused.' + reasonOf(err.message))
       throw new ApiError(403, err.message)
     }
+    // Counted only once the writer's signature checks out, so a stranger who
+    // knows the core key can't spend the writer's allowance.
+    if (!this.limits.holds.take(core)) throw this._limited('hold')
     if (parsed.tokens.length === 0) {
       await this._purge(core, { seq: parsed.seq, aged: Math.max(record ? record.aged || 0 : 0, stub ? stub.floor || 0 : 0) }, 'released')
       return { ok: true, purged: true }
@@ -144,15 +146,15 @@ class HoldService {
       this.metrics.inc('ackRefused.' + reasonOf(err.message))
       throw new ApiError(400, err.message)
     }
-    if (!this.limits.acksByToken.take(parsed.tokenHash) || !this.limits.acksByCore.take(parsed.core)) {
-      throw this._limited('ack')
-    }
+    if (!this.limits.acksByToken.take(parsed.tokenHash)) throw this._limited('ack')
     return this.mutex.run(parsed.core, async () => {
       const rec = await this.state.get('h', parsed.core)
       if (!rec || !rec.tokens.includes(parsed.tokenHash)) {
         this.metrics.inc('ackRefused.not-held')
         throw new ApiError(403, 'ack: token not held')
       }
+      // Per core only for held tokens: unheld ones can't spend recipients' allowance.
+      if (!this.limits.acksByCore.take(parsed.core)) throw this._limited('ack')
       rec.acks[parsed.tokenHash] = Math.max(rec.acks[parsed.tokenHash] || 0, parsed.length)
       await this.state.put('h', parsed.core, rec)
       this.metrics.inc('acksAccepted')

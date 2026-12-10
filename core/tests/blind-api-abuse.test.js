@@ -200,6 +200,21 @@ test('quotas and rate limits: held cores, holds per core, acks per token', async
   await assert.rejects(bp.post('v3/blind/ack', ackOf(cores[1].core, 0, a)), e => e.status === 429)
 })
 
+test('a stranger who knows the core key can\'t spend the writer\'s or the recipients\' per-core allowance', async t => {
+  const bp = await startRealBlindPeer(t, { api: { holdsPerCorePerMinute: 2, acksPerCorePerMinute: 2 } })
+  const w = await writerCore(t, 1)
+  const a = token()
+  for (let i = 0; i < 4; i++) {
+    const forged = { ...(await signed(bp, w.core, { tokens: [a], seq: bp.clock.now() + i })), start: 1 }
+    await assert.rejects(bp.post('v3/blind/hold', forged), e => e.status === 403 && /signature/.test(e.message))
+  }
+  await bp.post('v3/blind/hold', await signed(bp, w.core, { tokens: [a], seq: bp.clock.now() + 10 }))
+  for (let i = 0; i < 4; i++) {
+    await assert.rejects(bp.post('v3/blind/ack', ackOf(w.core, 1, token())), e => e.status === 403)
+  }
+  await bp.post('v3/blind/ack', ackOf(w.core, 0, a))
+})
+
 test('a hold whose core never sends a block is purged after the idle window', async t => {
   const bp = await startRealBlindPeer(t)
   const w = await writerCore(t, 1)
