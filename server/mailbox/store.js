@@ -9,9 +9,12 @@
  * A file is an array of records:
  *   v1 entry  { id, sender, envelope, createdAt }
  *   v3 entry  { id, box (base64), n (bytes), createdAt }
- *   gone      { id, createdAt, gone: 1 }   left by an ack, for dedupe
- * Earlier builds drop records without an envelope when they read a file, so
- * rolling back loses the dedupe records only, never an invite.
+ *   gone      { id, createdAt, gone: 1 }   left by an ack in earlier builds
+ * An ack now leaves its dedupe record in the kind's DedupeLog (dedupe.js,
+ * `<dir>/acked-v1` and `<dir>/acked-v3`), outside the disk budget; records
+ * still in files are honoured until they age out. Earlier builds drop
+ * records without an envelope when they read a file and don't read the
+ * logs, so rolling back loses the dedupe records only, never an invite.
  *
  * Limits:
  * - per mailbox: entries, bytes, and deposits per day per source;
@@ -59,6 +62,7 @@ const { resolve, DAY } = require('./config')
 const { KeyedLimiter } = require('../blind-api/limits')
 const v1 = require('./v1')
 const { Eviction } = require('./eviction')
+const { DedupeLog } = require('./dedupe')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const BLOCK = 4096
@@ -66,6 +70,9 @@ const BLOCK = 4096
 // 65 MB of bookkeeping in all (measured: 390 bytes an entry from 50 sources,
 // 640 from all distinct).
 const MAX_RECENT = 50000
+// Dedupe records of acked entries kept, at most, for v1 and for v3 each:
+// about 15 MB of memory and 5 to 10 MB of disk each (dedupe.js).
+const MAX_DEDUPE = 100000
 // The phones' client refuses a listing over 256 KB; v1 pages stay at half.
 const MAX_LIST_BYTES = 128 * 1024
 const SWEEP_YIELD_EVERY = 64
@@ -139,6 +146,13 @@ class MailboxStore extends Eviction {
     this.restartBytes = new Map()
     this.restartKeys = new Map()
     fs.mkdirSync(path.join(directory, 'v3'), { recursive: true, mode: 0o700 })
+    const dedupe = kind => new DedupeLog({
+      file: path.join(directory, 'acked-' + kind),
+      max: opts.maxDedupe || MAX_DEDUPE,
+      ttlMs: this.config.ttlMs,
+      now: this.now
+    })
+    this.dedupe = { v1: dedupe('v1'), v3: dedupe('v3') }
     this._importLegacyFile()
     this._scan()
   }
@@ -209,7 +223,7 @@ class MailboxStore extends Eviction {
     // Ranked by group within its kind, capped per source.
     const rank = from && kind + '|' + from.group
     let { entries, gone } = this._read(key)
-    if (entries.some(e => e.id === record.id) || gone.some(g => g.id === record.id)) return true
+    if (this.dedupe[kind].has(record.id) || entries.some(e => e.id === record.id) || gone.some(g => g.id === record.id)) return true
     // After the retry check: a box sent again, by its sender or by anyone
     // who saw it, costs no new work, so it must not spend a shared limit.
     if (admit && !admit()) throw new MailboxError('depositLimited', 'invite mailbox rate limited')
@@ -264,23 +278,22 @@ class MailboxStore extends Eviction {
     return { entries: page, more: page.length < entries.length }
   }
 
-  /** Delete on ack (b3), leaving a dedupe record that ages out with the entry. */
+  /**
+   * Delete on ack (b3), leaving a dedupe record that ages out with the entry,
+   * in the kind's log: a mailbox emptied by acks leaves no file to charge.
+   */
   _ack (key, ids) {
     const accepted = new Set(Array.isArray(ids) ? ids : [])
     if (accepted.size === 0) return 0
     const { entries, gone } = this._read(key)
-    const remaining = entries.filter(e => !accepted.has(e.id))
-    const removed = entries.length - remaining.length
-    if (removed === 0) return 0
-    for (const e of entries) {
-      if (accepted.has(e.id)) {
-        gone.push({ id: e.id, createdAt: e.createdAt, gone: 1 })
-        this._forget(e.id)
-      }
-    }
-    gone.sort((a, b) => a.createdAt - b.createdAt)
-    this._write(key, remaining.concat(gone.slice(-this.config.maxGonePerRecipient)))
-    return removed
+    const acked = entries.filter(e => accepted.has(e.id))
+    if (acked.length === 0) return 0
+    // The record first: if the file write is cut short, the entry is still
+    // listed, rather than gone with nothing to stop a retry.
+    this.dedupe[key.slice(0, 2)].add(acked.map(e => ({ id: e.id, createdAt: e.createdAt })))
+    for (const e of acked) this._forget(e.id)
+    this._write(key, entries.filter(e => !accepted.has(e.id)).concat(gone))
+    return acked.length
   }
 
   /**
@@ -300,6 +313,13 @@ class MailboxStore extends Eviction {
     return { files, removed }
   }
 
+  /** The bookkeeping's prune (eviction.js), and dedupe records past their 30 days. */
+  prune () {
+    super.prune()
+    this.dedupe.v1.prune()
+    this.dedupe.v3.prune()
+  }
+
   /** Entries and bytes, for the aggregate metrics line. */
   stats () {
     return {
@@ -308,7 +328,9 @@ class MailboxStore extends Eviction {
       diskBytesV1: this.used.v1,
       diskBytesV3: this.used.v3,
       recent: this.recent.size,
-      evicted: this.evicted
+      evicted: this.evicted,
+      dedupe: this.dedupe.v1.size + this.dedupe.v3.size,
+      dedupeDropped: this.dedupe.v1.dropped + this.dedupe.v3.dropped
     }
   }
 
@@ -456,4 +478,4 @@ class MailboxStore extends Eviction {
   }
 }
 
-module.exports = { MailboxStore, MailboxError, BLOCK, MAX_RECENT, MAX_LIST_BYTES }
+module.exports = { MailboxStore, MailboxError, BLOCK, MAX_RECENT, MAX_DEDUPE, MAX_LIST_BYTES }

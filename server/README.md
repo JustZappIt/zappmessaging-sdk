@@ -188,8 +188,13 @@ Listings are paged so a flooded mailbox stays drainable.
 
 An entry's id is a hash of what was deposited, and an ack leaves a small
 dedupe record, so a retried deposit (the web sends a request up to three
-times) stores nothing new, even after it was read. Entries and dedupe records
-are deleted 30 days after deposit by a sweep that runs at start and daily.
+times) stores nothing new, even after it was read. The records (id and deposit
+time, nothing about a depositor) are kept in `acked-v1` and `acked-v3` in the
+mailbox directory, outside the disk budgets, at most 100,000 of each kind (about
+15 MB of memory and up to 10 MB of disk each); past that the earliest acked
+go first, which the metrics line counts as `dedupeDropped`. Entries and dedupe
+records are deleted 30 days after deposit by a sweep that runs at start and
+daily.
 The mailbox logs one aggregate line an hour and one per sweep: no address,
 recipient, key or body.
 

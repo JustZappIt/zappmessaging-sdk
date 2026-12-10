@@ -57,8 +57,6 @@ const DEFAULTS = Object.freeze({
   // Deposits one source may make to one recipient per day (accepted ones).
   // Counted per source, so one flooder can't use up everyone's allowance.
   dailyDepositsPerRecipient: 50,
-  // Dedupe records kept per recipient (oldest dropped past this).
-  maxGonePerRecipient: 1000,
 
   // Disk (g): 1 GB in all, charged in 4 KiB blocks per file, split so that
   // v1 and v3 each evict only within their own share (every web deposit

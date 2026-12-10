@@ -428,13 +428,16 @@ test('M7 (b3) the daily sweep removes entries and dedupe records 30 days after d
   s.putV3(a, box(), 'x')
   const { id } = s.putV3(b, box(), 'x')
   s.ackV3(b, [id])
-  assert.equal(s.stats().files, 2, 'an acked box keeps its dedupe record')
+  assert.deepEqual([s.stats().files, s.stats().dedupe], [1, 1], 'an acked box keeps its dedupe record, in the log')
   s.clock.offset += 29 * DAY
-  assert.deepEqual(await s.sweep(), { files: 2, removed: 0 })
+  assert.deepEqual(await s.sweep(), { files: 1, removed: 0 })
+  assert.equal(s.stats().dedupe, 1)
   s.clock.offset += DAY + 1000
-  assert.deepEqual(await s.sweep(), { files: 2, removed: 2 })
+  assert.deepEqual(await s.sweep(), { files: 1, removed: 1 })
   assert.equal(s.total, 0)
   assert.deepEqual(fs.readdirSync(path.join(s.directory, 'v3')), [])
+  assert.equal(s.stats().dedupe, 0)
+  assert.equal(fs.existsSync(path.join(s.directory, 'acked-v3')), false)
   assert.equal(s.recent.size, 0)
   assert.equal(s.bySource.size, 0)
 })
@@ -651,6 +654,55 @@ test('SR: the nonce table outlives what the HTTP limits let through', () => {
   const { resolve } = require('../../server/mailbox/config')
   assert.ok(nonceTableSize(resolve({}), 10 * 60 * 1000) >= 10 * (600 + 12000))
   assert.ok(nonceTableSize(resolve({ maxV3RequestsPerMinute: 60000 }), 10 * 60 * 1000) >= 10 * 60600)
+})
+
+test('SR follow-up: acked entries\' dedupe records stay out of the disk budget, so depositing to keys one owns and acking can\'t fill a share; dedupe still holds, across a restart', async t => {
+  const s = store(t, { v1DiskBudgetBytes: 4 * BLOCK, v3DiskBudgetBytes: 4 * BLOCK, maxDedupe: 50 })
+  const v1Put = (into, to, envelope = phone.encryptInvite({ type: 'direct_invite' }, hcrypto.keyPair(), to)) => {
+    into.put(to, envelope, null, 'someone')
+    return envelope
+  }
+  // Each pair used to leave a file holding one dedupe record, charged a
+  // whole block that nothing could evict: four pairs filled each share.
+  for (let i = 0; i < 100; i++) {
+    const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+    v1Put(s, to)
+    assert.equal(s.ack(to, s.list(to).entries.map(e => e.id)), 1)
+    const t3 = tag()
+    assert.equal(s.ackV3(t3, [s.putV3(t3, box(), 'someone').id]), 1)
+  }
+  assert.deepEqual([s.stats().diskBytesV1, s.stats().diskBytesV3], [0, 0], 'nothing is charged')
+  assert.equal(s.stats().dedupe, 100, 'each kind keeps its cap')
+  assert.equal(s.stats().dedupeDropped, 100, 'the earliest acked went first')
+  const friend = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  v1Put(s, friend)
+  assert.equal(s.list(friend).entries.length, 1, 'a phone\'s invite gets in')
+  const web = tag()
+  s.putV3(web, box(), 'nym-exit')
+  assert.equal(count(s, web), 1, 'a web invite gets in')
+  assert.equal(s.stats().evicted, 0)
+
+  // A retry or a replay of an acked deposit is still a duplicate, also
+  // after a restart, and nothing is stored or delivered again.
+  const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  const envelope = v1Put(s, to)
+  s.ack(to, s.list(to).entries.map(e => e.id))
+  const t3 = tag()
+  const b = box()
+  s.ackV3(t3, [s.putV3(t3, b, 'nym-exit').id])
+  v1Put(s, to, envelope)
+  assert.equal(s.list(to).entries.length, 0)
+  assert.equal(s.putV3(t3, b, 'nym-exit').duplicate, true)
+  const again = new MailboxStore({ directory: s.directory, now: () => Date.now() + s.clock.offset, maxDedupe: 50 })
+  v1Put(again, to, envelope)
+  assert.equal(again.list(to).entries.length, 0)
+  assert.equal(again.putV3(t3, b, 'nym-exit').duplicate, true)
+  assert.equal(again.stats().dedupe, 100)
+  // The records age out with their entries, from the disk too.
+  s.clock.offset += 30 * DAY + 1000
+  again.prune()
+  assert.equal(again.stats().dedupe, 0)
+  assert.deepEqual(['acked-v1', 'acked-v3'].filter(f => fs.existsSync(path.join(s.directory, f))), [])
 })
 
 test('SR follow-up: a deploy that still sets the single INVITE_MAILBOX_DISK_BUDGET gets it split, never the defaults; set beside the new ones, startup fails', () => {

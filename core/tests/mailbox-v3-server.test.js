@@ -48,9 +48,9 @@ test('M7: a sealed invite goes through the seam under its route classes, opens, 
   assert.deepEqual(env.calls.map(c => c.cls), ['mailbox-deposit', 'mailbox-read', 'mailbox-read', 'mailbox-read'])
   // Alice's own mailbox is a different file: nothing there.
   assert.deepEqual(await client(env, alice).drain(async () => true), [])
-  // What's left on disk is the dedupe record: no box, no sender.
+  // What's left on disk is the dedupe record, in the log: no box, no sender.
   const stats = env.mailbox.store.stats()
-  assert.equal(stats.files, 1)
+  assert.deepEqual([stats.files, stats.dedupe], [0, 1])
 })
 
 test('M7: a 96 KB envelope (a full group invite) is accepted; one byte more is refused before any work', async t => {
