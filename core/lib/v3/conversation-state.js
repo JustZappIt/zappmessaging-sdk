@@ -35,6 +35,7 @@ const { verifyCoreBinding, normalizeBinding } = require('./records')
 
 const MAX_PREVIOUS_CORES = 4
 const MAX_PAST_EPOCHS = 4
+const MAX_DROPPED = 1024
 const ROSTER_PREFIX = 'zapp-roster:v3'
 const ZERO_KEY = b4a.alloc(32)
 const HEX32 = /^[0-9a-f]{64}$/
@@ -80,6 +81,10 @@ class ConversationState {
     this.rekeyWaiting = {}
     // Member only: we switched epochs and the owner hasn't had our new core yet.
     this.joinPending = false
+    // Keys of cores no longer listed (a previous core past MAX_PREVIOUS_CORES,
+    // a removed member's): still in local storage, so deleting the
+    // conversation must find them. The oldest MAX_DROPPED are kept.
+    this.dropped = []
 
     if (kind === 'dm') {
       const other = hex32(peer, 'peer')
@@ -122,6 +127,8 @@ class ConversationState {
   removeMember (identity) {
     const id = hex32(identity, 'identity')
     this.pending.delete(id)
+    const member = this.members.get(id)
+    if (member) this._drop([member.current, ...member.previous])
     if (!this.members.delete(id)) return false
     this.order = this.order.filter(m => m !== id)
     return true
@@ -179,7 +186,7 @@ class ConversationState {
     if (epoch !== this.epoch) return this.addPreviousCore(id, b) ? 'history' : 'previous'
     if (member.current) {
       member.previous.unshift(member.current)
-      member.previous.length = Math.min(member.previous.length, MAX_PREVIOUS_CORES)
+      this._drop(member.previous.splice(MAX_PREVIOUS_CORES))
     }
     member.current = { ...b, epoch }
     return 'new'
@@ -233,7 +240,7 @@ class ConversationState {
     for (const member of this.members.values()) {
       if (!member.current) continue
       member.previous.unshift(member.current)
-      member.previous.length = Math.min(member.previous.length, MAX_PREVIOUS_CORES)
+      this._drop(member.previous.splice(MAX_PREVIOUS_CORES))
       member.current = null
     }
   }
@@ -246,6 +253,12 @@ class ConversationState {
       if (member.previous.some(p => p.key === key)) return { identity: member.identity, current: false }
     }
     return null
+  }
+
+  _drop (bindings) {
+    for (const b of bindings) {
+      if (b && this.dropped.length < MAX_DROPPED && !this.dropped.includes(b.key)) this.dropped.push(b.key)
+    }
   }
 
   /** Every core of the conversation, current and previous. */
@@ -298,7 +311,8 @@ class ConversationState {
       removed: this.removed,
       removal: this.removal ? { ...this.removal } : null,
       rekeyWaiting: JSON.parse(JSON.stringify(this.rekeyWaiting)),
-      joinPending: this.joinPending
+      joinPending: this.joinPending,
+      dropped: this.dropped.slice()
     }
   }
 
@@ -320,6 +334,7 @@ class ConversationState {
     state.removal = json.removal || null
     state.rekeyWaiting = json.rekeyWaiting || {}
     state.joinPending = !!json.joinPending
+    state.dropped = (json.dropped || []).filter(k => typeof k === 'string' && HEX32.test(k)).slice(0, MAX_DROPPED)
     state.members.clear()
     state.order = []
     const withEpoch = (b) => {

@@ -9,15 +9,12 @@
  *   purgeAll(store)                       close the store and delete the
  *                                         whole database
  *
- * Hypercore's own purge() is broken in the pinned hypercore 11.28 (it calls a
- * method that no longer exists), and hypercore-storage 2.8's deleteCore()
- * removes the core's auth and pointer but leaves its data (blocks, tree,
- * bitfield, head) and the core's name alias behind. purgeCore deletes all
- * of it; reopening the name afterwards starts an empty core.
+ * purgeCore is v3/core-purge.js's purgeStoredCore (it explains why Hypercore's
+ * own purge() can't be used) followed by a sweep, so the core's records leave
+ * IndexedDB at once.
  */
 
-const b4a = require('b4a')
-const keys = require('hypercore-storage/lib/keys.js')
+const { purgeStoredCore } = require('../v3/core-purge')
 
 function backendOf (store) {
   const rocks = store.storage && store.storage.rocks
@@ -38,36 +35,9 @@ async function clearBlocks (store, core, start, end) {
  */
 async function purgeCore (store, discoveryKey) {
   const backend = backendOf(store)
-  const id = b4a.toString(discoveryKey, 'hex')
-
-  // The store keeps an idle core open for a few seconds after its last
-  // session closes; close it now so it can't write after the delete.
-  const open = store.cores.resume(id)
-  if (open) {
-    if (open.hasSession()) throw new Error('Close every session of the core before purging it')
-    await open.close()
-  }
-
-  const storage = await store.storage.resumeCore(discoveryKey)
-  if (storage === null) return false
-  const ptr = storage.core
-  await storage.close()
-  await store.storage.deleteCore(ptr)
-
-  const db = store.storage.db
-  const aliases = []
-  for await (const { key, value } of db.iterator({ gte: keys.store.coreByAliasStart(), lt: keys.store.coreByAliasEnd() })) {
-    if (b4a.equals(value, discoveryKey)) aliases.push(key)
-  }
-
-  const batch = db.write({ autoDestroy: true })
-  for (const { dataPointer } of [ptr, ...ptr.dependencies]) {
-    batch.tryDeleteRange(keys.core.data(dataPointer), keys.core.data(dataPointer + 1))
-  }
-  for (const key of aliases) batch.tryDelete(key)
-  await batch.flush()
-  await backend.sweep()
-  return true
+  const purged = await purgeStoredCore(store, discoveryKey)
+  if (purged) await backend.sweep()
+  return purged
 }
 
 /** Close the store and delete its whole IndexedDB database. */

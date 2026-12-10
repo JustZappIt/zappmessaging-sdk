@@ -112,6 +112,7 @@ class Delivery {
    * @param {Object} a { coreKey, length, index, epoch, extra: identities that must also get this append }
    */
   async onAppend (state, { coreKey, length, index, epoch, extra = [] }) {
+    if (state.deleted) return
     let rec = this.records.get(coreKey)
     if (!rec) {
       rec = { conv: state.id, core: coreKey, index, epoch, length: 0, need: {}, known: {}, sticky: [], pending: [], registered: false, start: 0, lastSeq: 0, sent: 0, delivered: 0, checks: [], failures: 0, dirty: false }
@@ -158,6 +159,39 @@ class Delivery {
       }
       this._run(rec)
     }
+  }
+
+  /**
+   * The conversation was deleted, or we were removed from it: stop all its
+   * delivery. Its records leave memory and storage, an evaluation still
+   * running for one finds it dropped and writes nothing back, and its
+   * blind-peer link closes. Returns signed releases (holds with no tokens,
+   * which the blind peer answers by purging the core) for every hold it may
+   * have accepted, for the caller to send; a core no longer open can't sign
+   * one, and the blind peer drops it at the 30-day cap (plan b3).
+   */
+  async forget (conversationId) {
+    const releases = []
+    for (const [core, rec] of [...this.records]) {
+      if (rec.conv !== conversationId) continue
+      rec.dropped = true
+      this.records.delete(core)
+      this._saved.delete(core)
+      const entry = this.m.sync.entry(core)
+      if ((rec.registered || rec.holding) && entry && entry.core.keyPair) {
+        // Above any hold still on its way, so the blind peer refuses that one after this.
+        const seq = Math.max(this.now(), rec.lastSeq + 1, (rec.holding || 0) + 1)
+        releases.push(signHold(entry.core.keyPair, { seq, ts: this.now(), start: rec.start, budget: 0, tokens: [] }))
+      }
+      await this.kv.del(RECORD_PREFIX + core)
+      await this.kv.put(INDEX_KEY, [...this.records.keys()])
+    }
+    const slot = this.links.get(conversationId)
+    if (slot) {
+      this.links.delete(conversationId)
+      if (slot.link) slot.link.close().catch(() => {})
+    }
+    return releases
   }
 
   /** Re-check everything not yet sent, as if just appended (a reopened tab). */
@@ -217,7 +251,7 @@ class Delivery {
   }
 
   async _evaluate (rec) {
-    if (this.closed) return
+    if (this.closed || rec.dropped) return
     const state = this.m.states.get(rec.conv)
     if (!state) return
     const view = this.m.views.get(rec.conv)
@@ -368,9 +402,12 @@ class Delivery {
     const tokens = rec.pending.map(r => tokenHash(ackToken(this.m.identity, r, b4a.from(rec.core, 'hex'))))
     const budget = budgetFor(entry.core.byteLength)
     const body = signHold(entry.core.keyPair, { seq, ts: this.now(), start, budget, tokens })
+    rec.holding = seq
     try {
       await this.client.hold(body)
     } catch (err) {
+      rec.holding = 0
+      if (rec.dropped) return
       rec.failures++
       // The tick retries, backing off: each try signs a hold and stamps its
       // proof of work, which shouldn't run every few seconds while the blind
@@ -381,6 +418,8 @@ class Delivery {
       this.m.emit('warning', err)
       return
     }
+    rec.holding = 0
+    if (rec.dropped) return
     rec.lastSeq = seq
     rec.start = start
     rec.budget = budget
@@ -394,7 +433,7 @@ class Delivery {
 
   /** Push the core to the blind peer over this conversation's own link. */
   async _upload (rec, entry) {
-    if (this.closed) return
+    if (this.closed || rec.dropped) return
     let slot = this.links.get(rec.conv)
     if (!slot) {
       slot = { link: null, cores: new Set(), idleSince: 0, opening: null }
@@ -416,7 +455,7 @@ class Delivery {
         this.m.emit('warning', err)
         return
       }
-      if (this.closed) return slot.link.close()
+      if (this.closed || rec.dropped) return slot.link.close()
     }
     if (slot.cores.has(rec.core)) return
     slot.cores.add(rec.core)
@@ -452,6 +491,7 @@ class Delivery {
   }
 
   async _save (rec) {
+    if (rec.dropped) return
     const json = JSON.stringify(rec)
     if (this._saved.get(rec.core) === json) return
     this._saved.set(rec.core, json)

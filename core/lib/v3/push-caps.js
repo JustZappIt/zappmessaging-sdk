@@ -29,36 +29,46 @@ class PushCaps {
    * @param {(token: Buffer) => Promise<void>} [o.revoke]
    * @param {(token: Buffer) => boolean} [o.valid] false: issue a fresh one (P1: re-subscribed, or half its life gone)
    * @param {() => number} [o.now]
+   * @param {(conversationId: string) => boolean} [o.gone] true for a deleted conversation: nothing of it is kept
    */
-  constructor ({ kv, issue = null, revoke = null, valid = null, now = Date.now }) {
+  constructor ({ kv, issue = null, revoke = null, valid = null, now = Date.now, gone = () => false }) {
     this.kv = kv
     this.issue = issue
     this.revoke = revoke
     this.valid = typeof valid === 'function' ? valid : null
     this.now = now
-    this._books = new Map() // conversation id -> { issued: {member: cap}, received: {issuer: cap} }
+    this.gone = gone
+    this._books = new Map() // conversation id -> Promise<{ issued: {member: cap}, received: {issuer: cap} }>
   }
 
   get enabled () {
     return typeof this.issue === 'function'
   }
 
-  async _book (conversationId) {
+  /**
+   * One book object per conversation, however many callers load it at once:
+   * two loads racing (our capFor and a member's pushCap frame) each made
+   * their own, and the later one dropped the other's write.
+   */
+  _book (conversationId) {
     let book = this._books.get(conversationId)
     if (!book) {
-      book = (await this.kv.get(KEY_PREFIX + conversationId)) || { issued: {}, received: {} }
+      book = this.kv.get(KEY_PREFIX + conversationId).then(saved => saved || { issued: {}, received: {} })
       this._books.set(conversationId, book)
+      book.catch(() => { if (this._books.get(conversationId) === book) this._books.delete(conversationId) })
     }
     return book
   }
 
   async _save (conversationId) {
-    await this.kv.put(KEY_PREFIX + conversationId, this._books.get(conversationId))
+    const book = this._books.get(conversationId)
+    if (!book || this.gone(conversationId)) return // forgotten meanwhile
+    await this.kv.put(KEY_PREFIX + conversationId, await book)
   }
 
   /** The capability to hand `member`, issuing one if we have none that is still valid. */
   async capFor (conversationId, member) {
-    if (!this.enabled) return null
+    if (!this.enabled || this.gone(conversationId)) return null
     const book = await this._book(conversationId)
     const have = book.issued[member]
     if (have && have.expiresAt > this.now()) {
@@ -112,6 +122,28 @@ class PushCaps {
       if (issued.prev && issued.prev.expiresAt > this.now()) await this.revoke(b4a.from(issued.prev.token, 'hex'))
     }
     return !!issued
+  }
+
+  /**
+   * The conversation was deleted, or we were removed from it: revoke every
+   * token we gave its members (the current one and the one it replaced), and
+   * forget the book. A revocation that fails is left to the token's expiry.
+   */
+  async forget (conversationId) {
+    const book = await (this._books.get(conversationId) || this.kv.get(KEY_PREFIX + conversationId))
+    if (!book) return false
+    if (typeof this.revoke === 'function') {
+      for (const cap of Object.values(book.issued)) {
+        for (const c of [cap, cap.prev]) {
+          if (!c || c.expiresAt <= this.now()) continue
+          const token = b4a.from(c.token, 'hex')
+          await Promise.resolve().then(() => this.revoke(token)).catch(() => {})
+        }
+      }
+    }
+    this._books.delete(conversationId)
+    await this.kv.del(KEY_PREFIX + conversationId)
+    return true
   }
 
   /** Unexpired tokens others gave us in this conversation: { issuer: token }. */

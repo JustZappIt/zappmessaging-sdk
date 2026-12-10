@@ -179,6 +179,7 @@ class PushClient {
       issue: (o) => this.issue(o),
       revoke: (token) => this.revoke(token),
       ping: (e) => this.ping(e),
+      cancel: (conversationId) => this.scheduler.cancel(conversationId),
       valid: (token) => this.valid(token),
       flush: () => this.flush(),
       onGone: (handler) => { this._gone = handler }

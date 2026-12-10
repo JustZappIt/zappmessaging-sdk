@@ -84,6 +84,19 @@ class AckQueue {
     return true
   }
 
+  /** Forget the queued acks of these cores (their conversation was deleted, or left). */
+  async drop (cores) {
+    let dropped = false
+    for (const core of cores) {
+      if (!this.entries.delete(core)) continue
+      this.timers.clearTimeout(this._timers.get(core))
+      this._timers.delete(core)
+      dropped = true
+    }
+    if (dropped) await this._save()
+    return dropped
+  }
+
   pending () {
     return [...this.entries.values()].map(e => ({ core: e.core, length: e.length, dueAt: e.dueAt }))
   }
@@ -113,7 +126,8 @@ class AckQueue {
       entry.attempts++
       drop = BlindPeerClient.refused(err) || entry.attempts >= MAX_ATTEMPTS
     }
-    if (this.closed) return
+    // Dropped while it was on its way: nothing to keep or retry.
+    if (this.closed || this.entries.get(core) !== entry) return
     if (drop) {
       this.entries.delete(core)
     } else {

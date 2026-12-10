@@ -1,0 +1,64 @@
+'use strict'
+
+/**
+ * Deleting one core's storage from a Corestore, on any backend: RocksDB on
+ * Node and Bare, or M6's IdbStorage in a browser (idb-storage/retention.js
+ * wraps this with its sweep, so the records leave IndexedDB at once).
+ *
+ * Hypercore's own purge() is broken in the pinned hypercore 11.28 (it calls a
+ * method that no longer exists), and hypercore-storage 2.8's deleteCore()
+ * removes the core's auth and pointer but leaves its data (blocks, tree,
+ * bitfield, head) and the core's name alias behind. This deletes all of it;
+ * reopening the name afterwards starts an empty core.
+ */
+
+const b4a = require('b4a')
+const keys = require('hypercore-storage/lib/keys.js')
+
+/**
+ * Delete one core's storage. Every session of the core must be closed first;
+ * nothing may reopen it until this resolves. Resolves false if it wasn't stored.
+ */
+async function purgeStoredCore (store, discoveryKey) {
+  const id = b4a.toString(discoveryKey, 'hex')
+
+  // The store keeps an idle core open for a few seconds after its last
+  // session closes; close it now so it can't write after the delete.
+  const open = store.cores.resume(id)
+  if (open) {
+    if (open.hasSession()) throw new Error('Close every session of the core before purging it')
+    await open.close()
+  }
+
+  const storage = await store.storage.resumeCore(discoveryKey)
+  if (storage === null) return false
+  const ptr = storage.core
+  await storage.close()
+  await store.storage.deleteCore(ptr)
+
+  const db = store.storage.db
+  const aliases = []
+  for await (const { key, value } of db.iterator({ gte: keys.store.coreByAliasStart(), lt: keys.store.coreByAliasEnd() })) {
+    if (b4a.equals(value, discoveryKey)) aliases.push(key)
+  }
+
+  const batch = db.write({ autoDestroy: true })
+  for (const { dataPointer } of [ptr, ...ptr.dependencies]) {
+    batch.tryDeleteRange(keys.core.data(dataPointer), keys.core.data(dataPointer + 1))
+  }
+  for (const key of aliases) batch.tryDelete(key)
+  await batch.flush()
+  // The store's head names the first core it ever created as its default;
+  // nothing here uses it, and it would keep the deleted core's discovery key.
+  const first = await store.storage.getDefaultDiscoveryKey()
+  if (first && b4a.equals(first, discoveryKey)) await store.storage.setDefaultDiscoveryKey(null)
+  return true
+}
+
+/** The discovery key stored under a core name of this store, or null (nothing is created). */
+async function storedDiscoveryKey (store, name) {
+  await store.ready()
+  return store.storage.getAlias({ name, namespace: store.ns })
+}
+
+module.exports = { purgeStoredCore, storedDiscoveryKey }

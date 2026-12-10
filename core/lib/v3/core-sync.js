@@ -64,6 +64,7 @@ class CoreSync {
    * sure the state carries its signed binding as our current core.
    */
   async ensureWriter (state) {
+    if (state.deleted) throw new Error('v3: conversation deleted')
     const index = state.rotation.index
     const core = this.store.get({
       name: this.writerName(state, index),
@@ -71,6 +72,7 @@ class CoreSync {
       valueEncoding: 'json'
     })
     await core.ready()
+    if (await this._deletedMeanwhile(state, core)) throw new Error('v3: conversation deleted')
     const key = b4a.toString(core.key, 'hex')
     if (!state.rotation.startedAt) state.rotation.startedAt = this.now()
     const entry = this._track(state, key, core, this.self, true)
@@ -88,11 +90,12 @@ class CoreSync {
    * key), e.g. to finish uploading it after a restart. Null if it's gone.
    */
   async openWriter (state, index, epoch) {
-    if (this.closed) return null
+    if (this.closed || state.deleted) return null
     const encryptionKey = this.encryptionKey(state, epoch)
     if (!encryptionKey) return null
     const core = this.store.get({ name: this.writerName(state, index), encryption: { key: encryptionKey }, valueEncoding: 'json' })
     await core.ready()
+    if (await this._deletedMeanwhile(state, core)) return null
     return this._track(state, b4a.toString(core.key, 'hex'), core, this.self, true)
   }
 
@@ -116,7 +119,7 @@ class CoreSync {
   }
 
   async openRemote (state, identity, keyHex) {
-    if (this.closed) return null
+    if (this.closed || state.deleted) return null
     const existing = this.cores.get(keyHex)
     if (existing) return existing
     const epoch = state.coreEpoch(keyHex)
@@ -128,6 +131,7 @@ class CoreSync {
       valueEncoding: 'json'
     })
     await core.ready()
+    if (await this._deletedMeanwhile(state, core)) return null
     if (core.writable) {
       // Somebody announced one of our own cores as theirs.
       await core.close()
@@ -143,6 +147,16 @@ class CoreSync {
     })
     this._drain(entry)
     return entry
+  }
+
+  /**
+   * The conversation was deleted while this core opened: close it untracked,
+   * or the delete's purge finds a session open (and it would stay open).
+   */
+  async _deletedMeanwhile (state, core) {
+    if (!state.deleted) return false
+    await core.close().catch(() => {})
+    return true
   }
 
   _track (state, key, core, writer, writable) {
@@ -227,7 +241,7 @@ class CoreSync {
       } while (entry.again && !this.closed)
     } finally {
       entry.draining = false
-      if (entry.cursor !== start && !this.closed) await this._saveCursor(entry)
+      if (entry.cursor !== start && !this.closed && !entry.state.deleted) await this._saveCursor(entry)
     }
   }
 
@@ -262,6 +276,23 @@ class CoreSync {
       this.cores.delete(key)
       await entry.core.close().catch(() => {})
     }
+  }
+
+  /**
+   * A deleted conversation: close every core of it we track, ours included,
+   * and drop the read cursors of `keys` (every core it ever knew). Returns
+   * the discovery keys of the cores that were open.
+   */
+  async forget (state, keys) {
+    const closed = []
+    for (const [key, entry] of [...this.cores]) {
+      if (entry.state.id !== state.id) continue
+      this.cores.delete(key)
+      closed.push(entry.core.discoveryKey)
+      await entry.core.close().catch(() => {})
+    }
+    for (const key of keys) await this.kv.del(CURSOR_PREFIX + key)
+    return closed
   }
 
   async close () {

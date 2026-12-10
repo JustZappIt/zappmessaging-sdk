@@ -12,7 +12,8 @@
  * Seams: M8 `blindPeer` (blind-peer-client.js); M5 `store`, `kv`,
  * `createSwarm`, `mailbox.post`, `now`, `timers`; M9/M10b the `historyKeys`
  * frame; P1 `push.issue`, `push.revoke`, `push.ping`, `push.valid`,
- * `push.flush`, `push.onGone` (push-client.js `seams()`).
+ * `push.flush`, `push.onGone`, `push.cancel` (push-client.js `seams()`);
+ * `purgeCore`, `compact` for deleting a conversation (deletion.js).
  */
 
 const EventEmitter = require('bare-events')
@@ -33,6 +34,8 @@ const { Delivery, RESUME_DELAY_MS } = require('./delivery')
 const { CatchUp } = require('./catch-up')
 const { GroupAdmin } = require('./group-admin')
 const { OnlineSet } = require('./online')
+const { Deletion } = require('./deletion')
+const { purgeStoredCore } = require('./core-purge')
 
 const { directConversationId } = kdf
 
@@ -46,7 +49,7 @@ class Messenger extends EventEmitter {
   constructor ({
     identity, store, kv = new MemoryKV(), createSwarm = null, mailbox = null,
     blindPeer = null, push = {}, hooks = {}, now = Date.now, timers, random,
-    acceptInvite = () => true, options = {}
+    acceptInvite = () => true, purgeCore = null, compact = null, options = {}
   }) {
     super()
     kdf.requireIdentity(identity)
@@ -62,8 +65,14 @@ class Messenger extends EventEmitter {
     this.mailbox = mailbox && typeof mailbox.post === 'function'
       ? new SealedMailbox({ identity, post: mailbox.post, stamp: mailbox.stamp, now })
       : null
-    this.push = new PushCaps({ kv, issue: push.issue, revoke: push.revoke, valid: push.valid, now })
+    this.deletion = new Deletion(this, {
+      purgeCore: purgeCore || ((discoveryKey) => purgeStoredCore(store, discoveryKey)),
+      compact,
+      keys: { index: INDEX_KEY, state: STATE_PREFIX }
+    })
+    this.push = new PushCaps({ kv, issue: push.issue, revoke: push.revoke, valid: push.valid, now, gone: (id) => this.deletion.gone.has(id) })
     this.pushPing = typeof push.ping === 'function' ? push.ping : null
+    this.pushCancel = typeof push.cancel === 'function' ? push.cancel : null
     // Revocations queued by push.revoke go out at the next append or
     // reconnect (plan e); a token the push server calls dead is forgotten.
     this.pushFlush = typeof push.flush === 'function' ? push.flush : null
@@ -100,12 +109,16 @@ class Messenger extends EventEmitter {
 
   async ready () {
     const ids = (await this.kv.get(INDEX_KEY)) || []
+    const deleting = await this.deletion.interrupted()
     for (const id of ids) {
-      const json = await this.kv.get(STATE_PREFIX + id)
+      const json = deleting.includes(id) ? null : await this.kv.get(STATE_PREFIX + id)
       if (json) await this._activate(ConversationState.fromJSON(json))
     }
     await this.delivery.ready()
     if (this.acks) await this.acks.ready()
+    await this.deletion.resume()
+    // A removal interrupted before its delivery stopped (_onControlRecord).
+    for (const state of [...this.states.values()]) if (state.removed) (await this.deletion.retire(state))()
     this._rotationTimer = this.timers.setInterval(() => this._checkRotations(), ROTATION_CHECK_MS)
     this._adminTimer = this.timers.setInterval(() => this.groups.resume(), this._adminRetryMs)
     // Once direct peers had a chance to connect, fetch what absent members
@@ -130,13 +143,18 @@ class Messenger extends EventEmitter {
 
   // ── Conversations ──────────────────────────────────────────────────────────
 
-  /** Start (or reopen) a DM and send the sealed first-contact invite. */
+  /**
+   * Start (or reopen) a DM and send the sealed first-contact invite. A DM the
+   * user deleted starts again as new, with the core of any invite held for it.
+   */
   async startDirect (peerHex, { name = '' } = {}) {
     const peer = kdf.toKey(peerHex, 'peer') && peerHex.toLowerCase()
     const id = directConversationId(this.self, peer)
     let state = this.states.get(id)
     if (!state) {
+      const held = (await this.deletion.isDeleted(id)) ? await this.deletion.reopen(id) : null
       state = new ConversationState({ id, kind: 'dm', secret: kdf.dmSecret(this.identity, peer), self: this.self, peer })
+      if (held && held.sender === peer) state.setCore(peer, validateInvite(held.payload).core)
       await this._activate(state, { fresh: true })
     }
     await this._deposit(peer, { v: 3, t: INVITE.DM, ts: this.now(), name, core: normalizeBinding(this._myBinding(state)) })
@@ -161,6 +179,25 @@ class Messenger extends EventEmitter {
     return this.groups.remove(conversationId, memberHex)
   }
 
+  /** Delete a conversation on this device, durably and locally (deletion.js). */
+  deleteConversation (conversationId) {
+    return this.deletion.delete(conversationId)
+  }
+
+  /** Invites to deleted conversations, waiting for the user: [{ conversationId, kind, from, name, at }]. */
+  pendingInvites () {
+    return this.deletion.pending()
+  }
+
+  /** Open a pending invite's conversation as new, or drop the invite. */
+  acceptPending (conversationId) {
+    return this.deletion.accept(conversationId)
+  }
+
+  declinePending (conversationId) {
+    return this.deletion.decline(conversationId)
+  }
+
   // ── Messages ───────────────────────────────────────────────────────────────
 
   /** Append a message to our core. Online neighbours replicate it directly. */
@@ -178,7 +215,8 @@ class Messenger extends EventEmitter {
   /** Append to our writer core, and hand the append to delivery. */
   async _appendTracked (state, record, { extra = [] } = {}) {
     const index = state.rotation.index
-    const result = await this.sync.append(state, record)
+    const result = await this.sync.append(state, record).catch(err => { throw state.deleted ? new Error('v3: conversation deleted') : err })
+    if (state.deleted) throw new Error('v3: conversation deleted')
     await this.delivery.onAppend(state, { coreKey: result.coreKey, length: result.length, index, epoch: state.epoch, extra })
     this._flushPush()
     this._sessionOf(state.id, s => s.gossipSoon())
@@ -210,6 +248,7 @@ class Messenger extends EventEmitter {
   /** Rotate our writer core (also done automatically every 30 days). */
   async rotateCore (conversationId) {
     const state = this._state(conversationId)
+    if (state.removed) throw new Error('v3: removed from ' + conversationId)
     const index = state.rotation.index
     const epoch = state.epoch
     const { appended } = await this.sync.rotate(state)
@@ -257,6 +296,12 @@ class Messenger extends EventEmitter {
       return true // junk: acknowledge it away
     }
     if (!(await this.acceptInvite({ sender, invite }))) return true
+    // An invite to a conversation the user deleted waits for the user.
+    const target = this.deletion.inviteTarget(sender, invite)
+    if (target && !this.states.has(target) && (await this.deletion.isDeleted(target))) {
+      await this.deletion.hold(target, { sender, payload, kind: invite.t === INVITE.DM ? 'dm' : 'group', name: invite.name })
+      return true
+    }
 
     if (invite.t === INVITE.DM) {
       const id = directConversationId(this.self, sender)
@@ -280,9 +325,15 @@ class Messenger extends EventEmitter {
   // ── Internals ──────────────────────────────────────────────────────────────
 
   async _activate (state, { fresh = false } = {}) {
+    // An invite that passed the deleted check just before a delete began.
+    if (this.deletion.gone.has(state.id)) throw new Error('v3: conversation deleted')
     this.states.set(state.id, state)
-    await this.sync.ensureWriter(state)
-    await this.sync.openAll(state)
+    // A group we were removed from never opens a core again: the app purges
+    // them (W8), and reopening would re-create them empty.
+    if (!state.removed) {
+      await this.sync.ensureWriter(state)
+      await this.sync.openAll(state)
+    }
     if (fresh) await this._save(state, { index: true })
     await this._startSession(state)
   }
@@ -291,7 +342,7 @@ class Messenger extends EventEmitter {
   async _startSession (state) {
     const view = new PresenceView({ state, identity: this.identity, now: this.now })
     this.views.set(state.id, view)
-    if (!this.createSwarm || this.closed || state.removed || !this.online.allows(state.id)) return
+    if (!this.createSwarm || this.closed || state.removed || state.deleted || !this.online.allows(state.id)) return
     const session = new ConversationSession({
       state,
       view,
@@ -327,6 +378,7 @@ class Messenger extends EventEmitter {
   }
 
   async _onFrame (state, { peer, name, value }) {
+    if (state.deleted) return
     const from = peer.identity
     switch (name) {
       case 'cores': {
@@ -359,6 +411,7 @@ class Messenger extends EventEmitter {
   }
 
   _onRecord ({ state, writer, coreKey, seq, record }) {
+    if (state.deleted) return
     if (record.t === RECORD.MESSAGE) {
       // A removed member's later writes are not shown; what arrived while it
       // was a member already was.
@@ -404,6 +457,7 @@ class Messenger extends EventEmitter {
         await this._save(state)
         this.emit('removed', { conversationId: state.id })
         await this._closeSession(state.id)
+        ;(await this.deletion.retire(state))()
         return
       }
       await this._memberGone(state, record.member)
@@ -483,6 +537,7 @@ class Messenger extends EventEmitter {
   }
 
   async _save (state, { index = false } = {}) {
+    if (state.deleted) return
     await this.kv.put(STATE_PREFIX + state.id, state.toJSON())
     if (index) {
       const ids = (await this.kv.get(INDEX_KEY)) || []
