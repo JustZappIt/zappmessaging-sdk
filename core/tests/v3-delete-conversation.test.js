@@ -207,7 +207,7 @@ test('delete: a new invite from the same contact is held as pending until the us
   a.messenger.on('conversation', (e) => opened.push(e))
   await b.messenger.startDirect(a.hex, { name: 'bob' })
   await a.messenger.drainMailbox()
-  assert.deepEqual(pending, [{ conversationId: conv, kind: 'dm', from: b.hex, name: 'bob' }])
+  assert.deepEqual(pending, [{ conversationId: conv, kind: 'dm', from: b.hex, name: 'bob', reason: 'deleted' }])
   assert.deepEqual(opened, [])
   assert.equal(a.messenger.conversation(conv), null)
   assert.equal(h.server.entries.size === 0 || [...h.server.entries.values()].every(l => l.length === 0), true, 'the mailbox entry was acked')

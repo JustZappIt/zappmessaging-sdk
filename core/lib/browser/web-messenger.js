@@ -10,7 +10,8 @@
  *     http: { request: (req) => transport.request(req) },
  *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp: the hold PoW (M8 pow.js)
  *     push: { enabled: true },                    // optional: the P1 push client (web.push, for W15)
- *     sessions: { max: 4 }                        // conversations online at once
+ *     sessions: { max: 4 },                       // conversations online at once
+ *     isContact: (identityHex) => boolean         // W12's address book; may return a promise
  *   })
  *   await web.open({ onprogress })                // lazily, when chats are first needed
  *   await web.messenger.online.open(conversationId)
@@ -39,6 +40,15 @@
  *
  * Sessions are active-only (online.js): none start until the app brings a
  * conversation online, and at most `sessions.max` are online at once.
+ *
+ * Requests (SR M3, W12): an invite from someone `isContact` doesn't know is
+ * held, not opened: it waits in messenger.pendingInvites() with reason
+ * 'request', with no core, no session and no reply, until the app calls
+ * acceptPending(id) or declinePending(id). "Contact" is whatever the app's
+ * `isContact(senderHex)` says (W12's address book: people the person added
+ * or started a chat with); without it every new conversation is a request.
+ * For a group the sender is its owner. An app `acceptInvite` replaces this
+ * default entirely.
  */
 
 const Corestore = require('corestore')
@@ -63,10 +73,15 @@ function requireRandom () {
   }
 }
 
+/** The web default: contacts open at once, everyone else waits as a request. */
+function holdStrangers (isContact) {
+  return async ({ sender }) => (typeof isContact === 'function' && (await isContact(sender)) === true) ? true : 'hold'
+}
+
 function createWebMessenger (opts = {}) {
   const {
     identity, storage = {}, relay = {}, http = {}, blindPeer = null, mailbox = {}, push = {},
-    sessions = {}, timers, now = Date.now, random, hooks, acceptInvite, options = {}
+    sessions = {}, timers, now = Date.now, random, hooks, acceptInvite, isContact, options = {}
   } = opts
   if (!storage.key) throw new Error('createWebMessenger: storage.key is required')
   if (typeof relay.links !== 'function') throw new Error('createWebMessenger: relay.links() is required')
@@ -128,7 +143,7 @@ function createWebMessenger (opts = {}) {
         now,
         timers: t,
         random,
-        acceptInvite,
+        acceptInvite: acceptInvite || holdStrangers(isContact),
         // Deleting a conversation purges its cores and compacts both databases now.
         purgeCore: (discoveryKey) => retention.purgeCore(this.store, discoveryKey),
         compact: () => this.kv.db.sweep(),

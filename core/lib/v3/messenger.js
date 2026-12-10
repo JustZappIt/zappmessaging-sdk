@@ -152,7 +152,8 @@ class Messenger extends EventEmitter {
     const id = directConversationId(this.self, peer)
     let state = this.states.get(id)
     if (!state) {
-      const held = (await this.deletion.isDeleted(id)) ? await this.deletion.reopen(id) : null
+      // A deleted DM, or the peer's request still waiting: it opens now.
+      const held = await this.deletion.reopen(id)
       state = new ConversationState({ id, kind: 'dm', secret: kdf.dmSecret(this.identity, peer), self: this.self, peer })
       if (held && held.sender === peer) state.setCore(peer, validateInvite(held.payload).core)
       await this._activate(state, { fresh: true })
@@ -184,12 +185,16 @@ class Messenger extends EventEmitter {
     return this.deletion.delete(conversationId)
   }
 
-  /** Invites to deleted conversations, waiting for the user: [{ conversationId, kind, from, name, at }]. */
+  /**
+   * Invites waiting for the user: requests the app held (acceptInvite
+   * answered 'hold'; reason 'request') and invites to deleted conversations
+   * (reason 'deleted'). [{ conversationId, kind, reason, from, name, at }]
+   */
   pendingInvites () {
     return this.deletion.pending()
   }
 
-  /** Open a pending invite's conversation as new, or drop the invite. */
+  /** Open a pending invite's conversation as new (replying to the sender only now), or drop the invite. */
   acceptPending (conversationId) {
     return this.deletion.accept(conversationId)
   }
@@ -288,19 +293,30 @@ class Messenger extends EventEmitter {
     return this.mailbox.deposit(recipient, payload)
   }
 
-  async _onInvite ({ sender, payload }) {
+  /**
+   * `acceptInvite({ sender, invite })` answers true (open), false (drop) or
+   * 'hold'. 'hold' keeps an invite that would open a new conversation as a
+   * request (deletion.js) until acceptPending; for anything else (a join, a
+   * re-key, a DM or group that is already open) it means true.
+   */
+  async _onInvite ({ sender, payload }, { ask = true } = {}) {
     let invite
     try {
       invite = validateInvite(payload)
     } catch (_) {
       return true // junk: acknowledge it away
     }
-    if (!(await this.acceptInvite({ sender, invite }))) return true
-    // An invite to a conversation the user deleted waits for the user.
+    const verdict = ask ? await this.acceptInvite({ sender, invite }) : true
+    if (!verdict) return true
+    // An invite to a conversation the user deleted, or one the app holds,
+    // waits for the user: stored before the mailbox entry is acknowledged.
     const target = this.deletion.inviteTarget(sender, invite)
-    if (target && !this.states.has(target) && (await this.deletion.isDeleted(target))) {
-      await this.deletion.hold(target, { sender, payload, kind: invite.t === INVITE.DM ? 'dm' : 'group', name: invite.name })
-      return true
+    if (target && !this.states.has(target)) {
+      const deleted = await this.deletion.isDeleted(target)
+      if (deleted || verdict === 'hold') {
+        await this.deletion.hold(target, { sender, payload, kind: invite.t === INVITE.DM ? 'dm' : 'group', name: invite.name, reason: deleted ? 'deleted' : 'request' })
+        return true
+      }
     }
 
     if (invite.t === INVITE.DM) {
