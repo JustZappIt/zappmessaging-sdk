@@ -154,6 +154,18 @@ test('http seam: a refusal keeps its status, an empty answer is {}', async () =>
   assert.deepEqual(await call('history-listing', '/v1/history', {}), {})
 })
 
+test('http seam: a refusal stops the core retrying, a 429 or a network error does not', async () => {
+  const { BlindPeerClient } = require('../lib/v3/blind-peer-client')
+  const reply = { 403: 'stale', 429: 'slow down', 500: 'oops' }
+  const { request } = fakeRequest((req) => ({ status: Number(req.path.split('/').pop()), headers: [], body: json({ error: reply[req.path.split('/').pop()] }) }))
+  const call = jsonCall(request)
+  const errorOf = (status) => call('hold', '/x/' + status, {}).then(() => null, (err) => err)
+  assert.equal(BlindPeerClient.refused(await errorOf(403)), true)
+  assert.equal(BlindPeerClient.refused(await errorOf(429)), false)
+  assert.equal(BlindPeerClient.refused(await errorOf(500)), false)
+  assert.equal(BlindPeerClient.refused(new Error('network')), false)
+})
+
 // ── relay link source ──────────────────────────────────────────────────────
 
 class FakeTimers {

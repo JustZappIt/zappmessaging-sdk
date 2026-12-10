@@ -90,9 +90,9 @@ class BlindPeerClient {
     return end
   }
 
-  /** True when an error from `post` means the server refused (don't retry). */
+  /** True when an error from `post` means the server refused (don't retry). 429 is retried. */
   static refused (err) {
-    return !!err && Number.isInteger(err.status) && err.status >= 400 && err.status < 500
+    return !!err && Number.isInteger(err.status) && err.status >= 400 && err.status < 500 && err.status !== 429
   }
 }
 
