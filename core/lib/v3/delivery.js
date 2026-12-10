@@ -10,6 +10,7 @@
  *   known[r]   the most r's own claim has shown it holds
  *   pending    recipients whose tokens the hold lists (registered for)
  *   checks     the 30 s checks still to run, each for the length appended then
+ *              and the members already pinged for that message
  *   sent, delivered  the sending states, as lengths
  *
  * The rules:
@@ -20,8 +21,10 @@
  * - With everyone online and caught up, nothing is ever sent to the blind peer.
  * - Registering sends a signed `hold` with the token hashes of the pending
  *   recipients (hold.js, ack-tokens.js), then pushes the core over a link
- *   opened with a fresh key for this conversation. Newly pending recipients
- *   who gave us a push capability are pinged (at most 50, plan D7).
+ *   opened with a fresh key for this conversation.
+ * - Each message pings the recipients not caught up who gave us a push
+ *   capability, pending ones too: above 50, a random 50 drawn afresh for
+ *   each message, across its append and its 30 s check (plan e, D7).
  * - A pending recipient leaves the hold once its own claim shows it holds what
  *   it needs, or when it is removed; a hold with no tokens left releases the
  *   core and the blind peer purges it. Acks (catch-up.js) clear it from the
@@ -55,7 +58,7 @@ class Delivery {
    * @param {Object} o
    * @param {Object} o.messenger the Messenger (states, views, sync, identity, push)
    * @param {BlindPeerClient|null} o.client
-   * @param {Object} [o.options] { checkMs, resumeDelayMs, tickMs, linkLingerMs }
+   * @param {Object} [o.options] { checkMs, resumeDelayMs, tickMs, linkLingerMs, random: n => uniform integer in [0, n) }
    */
   constructor ({ messenger, client, kv, now, timers, options = {} }) {
     this.m = messenger
@@ -68,6 +71,7 @@ class Delivery {
     this.resumeDelayMs = options.resumeDelayMs ?? RESUME_DELAY_MS
     this.tickMs = options.tickMs ?? TICK_MS
     this.linkLingerMs = options.linkLingerMs ?? LINK_LINGER_MS
+    this.random = options.random ?? (n => sodium.randombytes_uniform(n))
     this.records = new Map() // core hex -> record
     this.links = new Map() // conversation id -> { link, cores: Set, idleSince }
     this._busy = new Map() // core hex -> promise chain
@@ -121,14 +125,15 @@ class Delivery {
       if (!rec.sticky.includes(r)) rec.sticky.push(r)
     }
     for (const r of recipients) rec.need[r] = Math.max(rec.need[r] || 0, length)
-    rec.checks.push({ at: this.now() + this.checkMs, length })
+    const check = { at: this.now() + this.checkMs, length, pinged: [] }
+    rec.checks.push(check)
 
     // Absent from the whole view: register now. Right after start the view
     // is still empty, so then only the 30 s check decides.
     const view = this.m.views.get(state.id)
     if (!this.starting) {
       const absent = [...recipients].filter(r => !view || view.fallback || !view.isOnline(r))
-      if (absent.length) this._register(state, rec, absent)
+      if (absent.length) this._register(state, rec, absent, check)
     }
     await this._save(rec)
     this._run(rec)
@@ -257,9 +262,9 @@ class Delivery {
     const due = rec.checks.filter(c => c.at <= now)
     if (due.length) {
       rec.checks = rec.checks.filter(c => c.at > now)
-      const late = new Set()
-      let again = 0
+      let again = null
       for (const check of due) {
+        const late = []
         for (const r of recipients) {
           if (rec.sticky.includes(r)) continue // a removed member: only when absent at the append
           const target = Math.min(check.length, rec.need[r])
@@ -269,14 +274,16 @@ class Delivery {
             // claim outlives its connection by up to 30 s, and a neighbour may
             // lie about what it holds). Look again until r's own claim shows
             // the blocks, or r drops out of the view and is registered.
-            again = Math.max(again, check.length)
+            // The look again stands for the latest such message, and
+            // keeps its pings so it never pings more than 50 for it.
+            if (!again || check.length > again.length) again = check
             continue
           }
-          late.add(r)
+          late.push(r)
         }
+        if (late.length) this._register(state, rec, late, check)
       }
-      if (again) rec.checks.push({ at: now + this.tickMs, length: again })
-      if (late.size) this._register(state, rec, [...late])
+      if (again) rec.checks.push({ at: now + this.tickMs, length: again.length, pinged: again.pinged || [] })
     }
 
     // States. A removed member that must still get its removal record isn't
@@ -308,24 +315,38 @@ class Delivery {
     }
   }
 
-  _register (state, rec, recipients) {
-    const added = recipients.filter(r => !rec.pending.includes(r) && rec.need[r] !== undefined && (rec.known[r] || 0) < rec.need[r])
-    if (!added.length) return
-    rec.pending.push(...added)
-    rec.dirty = true
-    this._ping(state, added).catch(err => this.m.emit('warning', err))
+  /** `check` is the message (its 30 s check) these recipients are behind on. */
+  _register (state, rec, recipients, check) {
+    const behind = recipients.filter(r => rec.need[r] !== undefined && (rec.known[r] || 0) < rec.need[r])
+    if (!behind.length) return
+    const added = behind.filter(r => !rec.pending.includes(r))
+    if (added.length) {
+      rec.pending.push(...added)
+      rec.dirty = true
+    }
+    // Pending ones too: a member registered for an earlier message is pinged
+    // for this one as well (the scheduler drops a ping already waiting).
+    this._ping(state, behind, check).catch(err => this.m.emit('warning', err))
   }
 
-  async _ping (state, members) {
+  /**
+   * Plan e, D7: at most 50 per message, a fresh random draw for each, among
+   * the members not already pinged for it. `check.pinged` keeps them.
+   */
+  async _ping (state, members, check = { pinged: [] }) {
     if (typeof this.m.pushPing !== 'function') return
     const tokens = await this.m.push.tokens(state.id)
-    const targets = members.filter(r => tokens[r])
-    // Plan D7: above 50, a random 50 are pinged.
+    if (!check.pinged) check.pinged = []
+    const targets = members.filter(r => tokens[r] && !check.pinged.includes(r))
     for (let i = targets.length - 1; i > 0; i--) {
-      const j = sodium.randombytes_uniform(i + 1)
+      const j = this.random(i + 1)
       ;[targets[i], targets[j]] = [targets[j], targets[i]]
     }
-    for (const member of targets.slice(0, MAX_PINGS)) {
+    // Chosen and recorded without an await between, so two calls for one
+    // message can't both spend the same budget.
+    const chosen = targets.slice(0, Math.max(0, MAX_PINGS - check.pinged.length))
+    check.pinged.push(...chosen)
+    for (const member of chosen) {
       await this.m.pushPing({ conversationId: state.id, member, token: tokens[member] })
     }
   }
