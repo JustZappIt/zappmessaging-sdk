@@ -228,3 +228,32 @@ test('SR M2: closed cores still count against their member\'s budget, across a r
   assert.equal(back.members.get(aliceHex).spent, state.members.get(aliceHex).spent)
   assert.ok(back.members.get(aliceHex).spent > 0)
 })
+
+test('SR M2: each block is requested by one bounded range, even while a backlog downloads', async (t) => {
+  const { a, b, conv, link, aliceHex } = await linkedPair(t)
+  for (let n = 0; n < 1500; n++) await a.send(conv, { n })
+  const entry = b.sync.entry(b.conversation(conv).members.get(aliceHex).current.key)
+  const requested = []
+  const download = entry.core.download.bind(entry.core)
+  entry.core.download = (range) => {
+    requested.push([range.start, range.end])
+    return download(range)
+  }
+  const bIn = inbox(b)
+  link()
+  // More appends while the backlog is still arriving.
+  let n = 1500
+  while (bIn.length < 1500) {
+    await a.send(conv, { n: n++ })
+    await new Promise(resolve => setTimeout(resolve, 2))
+  }
+  await until(() => bIn.length === n, { what: 'every message' })
+  requested.sort((x, y) => x[0] - y[0])
+  // Back to back: no block asked for twice, none left out.
+  let next = 0
+  for (const [start, end] of requested) {
+    assert.equal(start, next, 'ranges ' + JSON.stringify(requested.slice(0, 8)))
+    next = end
+  }
+  assert.equal(next, n)
+})

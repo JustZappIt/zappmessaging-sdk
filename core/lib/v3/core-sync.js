@@ -177,7 +177,7 @@ class CoreSync {
   _fetch (entry) {
     if (this._checkBudget(entry)) return
     const { core } = entry
-    const start = Math.min(entry.fetched, core.contiguousLength)
+    const start = entry.fetched
     if (core.length <= start) return
     entry.fetched = core.length
     const range = core.download({ start, end: core.length })
