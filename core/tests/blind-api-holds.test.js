@@ -13,7 +13,7 @@ const hold = require('../lib/v3/hold')
 const { stampHold } = require('../lib/v3/pow')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { until, sleep } = require('./helpers/blind-peer-net')
-const { DAY, writerCore, signed, upload, ackOf } = require('./helpers/blind-api-fixtures')
+const { DAY, writerCore, signed, upload, ackOf, arrived } = require('./helpers/blind-api-fixtures')
 
 const token = () => crypto.randomBytes(32)
 
@@ -163,13 +163,13 @@ test('a member who never acks: its blocks are cleared 30 days after they arrived
   await bp.post('v3/blind/hold', await signed(bp, w.core, { tokens: [a] }))
   await upload(bp, w.core)
   await stored(bp, w.key, 2)
-  await bp.api.flush()
+  await arrived(bp, w.key, 2)
 
   // 20 days on, two more blocks arrive.
   bp.clock.offset += 20 * DAY
   await w.core.append([crypto.randomBytes(50), crypto.randomBytes(50)])
   await stored(bp, w.key, 4)
-  await bp.api.flush()
+  await arrived(bp, w.key, 4)
 
   // Day 31: the first two are past 30 days, the last two are not.
   bp.clock.offset += 11 * DAY
@@ -203,6 +203,7 @@ test('restart: holds, stubs and arrival times survive; the gate and replay check
   await bp.post('v3/blind/hold', first)
   await upload(bp, kept.core)
   await stored(bp, kept.key, 2)
+  await arrived(bp, kept.key, 2)
   const goneHold = await signed(bp, gone.core, { tokens: [] })
   await bp.post('v3/blind/hold', goneHold)
   await bp.api.flush()
