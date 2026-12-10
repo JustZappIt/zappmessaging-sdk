@@ -189,8 +189,8 @@ test('the swap: the contact hands back our own old core; only our own messages i
   await own.append(b4a.from('keep me'))
   const aWeb = web(t, bp, aliceIdentity, [], aliceStore)
   const { got, fn } = collector()
-  const result = await aWeb.recovery.recover({ swapped: [{ contact: mHex, keys: [...keys, hex(own.key)] }], onRecords: fn })
-  assert.equal(aWeb.calls.length, 0, 'no listing request for swapped keys')
+  const result = await aWeb.recovery.recover({ named: [{ contact: mHex, keys: [...keys, hex(own.key)], mine: true }], onRecords: fn })
+  assert.equal(aWeb.calls.length, 0, 'no listing request for named keys')
   assert.deepEqual(got.get(mHex).map(r => r.content), ['what I said', 'and this'])
   for (const r of got.get(mHex)) {
     assert.equal(r.isFromMe, true)
@@ -249,4 +249,54 @@ test('the listing client: pages through, checks every answer, and refusals carry
 
   const refused = jsonCall(async () => ({ status: 429, body: '{"error":"history: rate limited"}' }))
   await assert.rejects(fetchListing({ call: refused, identity: m }), err => err instanceof HttpError && err.status === 429)
+})
+
+test('M10b seam: a core the contact names itself (H3) imports the contact\'s side; runs queue', async t => {
+  const bp = await startRealBlindPeer(t)
+  const m = crypto.keyPair()
+  const alice = phone(t, bp.network, bp.blindPeer)
+  const aHex = hex(alice.keyPair.publicKey)
+  const dm = await dmCore(t, bp, alice, 'zapp-local-dm', dmKey(alice.keyPair, hex(m.publicKey)), [message(alice.keyPair, 'queued for you')], { referrer: m.publicKey })
+  const { recovery, calls } = web(t, bp, m)
+  const a = collector()
+  const b = collector()
+  const [first, second] = await Promise.all([
+    recovery.recover({ named: [{ contact: aHex, keys: [hex(dm.key)], mine: false }], onRecords: a.fn }),
+    recovery.recover({ contacts: [aHex], onRecords: b.fn })
+  ])
+  assert.deepEqual(a.got.get(aHex).map(r => [r.content, r.isFromMe, r.origin]), [['queued for you', false, 'named']])
+  assert.equal(first.matched.size, 0)
+  assert.deepEqual(b.got.get(aHex).map(r => r.content), ['queued for you'], 'the second run read it again after the first cleared it')
+  assert.deepEqual(second.matched.get(aHex), [hex(dm.key)])
+  assert.equal(calls.length, 1)
+  await recovery.close()
+  await assert.rejects(recovery.recover({ contacts: [aHex] }), /closed/)
+})
+
+test('the matcher never throws on garbage, and restates the phones\' message rules', () => {
+  const { openBlock, toMessage, blockKeyOf, contactKeys } = require('../lib/v3/history-match')
+  const m = crypto.keyPair()
+  const a = crypto.keyPair()
+  const aHex = hex(a.publicKey)
+  const blockKey = blockKeyOf(crypto.randomBytes(32), crypto.randomBytes(32))
+  for (const raw of [null, 'x', b4a.alloc(0), b4a.alloc(8), crypto.randomBytes(9), crypto.randomBytes(4096), b4a.alloc(2 * 1024 * 1024)]) {
+    assert.equal(openBlock(raw, 0, blockKey), null)
+  }
+  assert.deepEqual(contactKeys(m, [aHex, aHex.toUpperCase(), hex(m.publicKey)]).map(c => c.contact), [aHex], 'deduplicated, never ourselves')
+  assert.throws(() => contactKeys(m, ['nothex']))
+
+  const base = message(a, 'x')
+  const ok = toMessage(base, aHex)
+  assert.equal(ok.record.content, 'x')
+  assert.equal(toMessage({ ...base, senderId: 'F'.repeat(64) }, aHex).reject, 'sender')
+  assert.equal(toMessage({ ...base, senderId: '0x' + aHex.toUpperCase() }, aHex).record.senderId, aHex)
+  assert.equal(toMessage({ ...base, id: 'bad id!' }, aHex).reject, 'invalid')
+  assert.equal(toMessage({ ...base, contentType: 'not a mime' }, aHex).reject, 'invalid')
+  assert.equal(toMessage({ ...base, timestamp: 'now' }, aHex).reject, 'invalid')
+  assert.equal(toMessage({ ...base, content: 'x'.repeat(256 * 1024 + 1) }, aHex).reject, 'invalid')
+  assert.equal(toMessage({ ...base, mediaId: 'ab'.repeat(32), mediaCoreKey: 'cd'.repeat(32) }, aHex).reject, 'invalid', 'a media descriptor is all or nothing')
+  const media = toMessage({ ...base, mediaId: 'AB'.repeat(32), mediaCoreKey: 'cd'.repeat(32), mediaBlockOffset: 0, mediaBlockLength: 2 }, aHex)
+  assert.equal(media.record.mediaId, 'ab'.repeat(32))
+  assert.equal(toMessage({ ...base, replyToContentType: '??' }, aHex).record.replyToContentType, null)
+  assert.equal(toMessage({ ...base, isFromMe: true, status: 'sent', extra: 1 }, aHex).record.extra, undefined, 'only the known fields')
 })

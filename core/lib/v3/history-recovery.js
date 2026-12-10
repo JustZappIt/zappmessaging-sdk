@@ -12,7 +12,11 @@
  *   // H4 swap: hand each contact the cores of theirs we found
  *   for (const [contact, keys] of result.matched) messenger.sendHistoryKeys(dmId, keys)
  *   // and on messenger 'history-keys' ({ from, keys }): our own side
- *   await recovery.recover({ swapped: [{ contact: from, keys }], onRecords })
+ *   await recovery.recover({ named: [{ contact: from, keys, mine: true }], onRecords })
+ *
+ * `named` cores are ones someone told us the key of: `mine: true` for the
+ * swap (cores we wrote from the old phone), `mine: false` for M10b's import
+ * session (H3: a phone's `__core_keys` name its own DM core to us).
  *
  * - `call` is M5's jsonCall(request): the listing goes as route class
  *   `history-listing`, which W7 sends over Nym only, never directly.
@@ -52,7 +56,7 @@ const DEFAULTS = Object.freeze({
   maxCoreMs: 5 * 60 * 1000,
   pollMs: 100,
   maxBlocksPerCore: 50000,
-  maxSwappedCores: history.MAX_CORES,
+  maxNamedCores: history.MAX_CORES,
   batch: 200
 })
 
@@ -102,6 +106,7 @@ class HistoryRecovery {
     this.now = now
     this.closed = false
     this._link = null
+    this._running = Promise.resolve()
   }
 
   listing () {
@@ -110,11 +115,18 @@ class HistoryRecovery {
 
   /**
    * One run. `contacts` (hex keys re-added from the old app) are matched
-   * against `listing` (fetched if not given); `swapped` cores are our own,
-   * as named by that contact.
+   * against `listing` (fetched if not given); `named` cores against their
+   * contact alone, authored by us (`mine`) or by the contact. Runs queue.
    * @returns {Promise<{ matched: Map<string, string[]>, counts: object, truncated: boolean }>}
    */
-  async recover ({ contacts = [], listing = null, swapped = [], onRecords = () => {}, onProgress = () => {} } = {}) {
+  recover (opts = {}) {
+    const run = this._running.then(() => this._recover(opts))
+    this._running = run.catch(() => {})
+    return run
+  }
+
+  async _recover ({ contacts = [], listing = null, named = [], onRecords = () => {}, onProgress = () => {} }) {
+    if (this.closed) throw new Error('history: recovery closed')
     const candidates = contactKeys(this.identity, contacts)
     const jobs = []
     let truncated = false
@@ -123,12 +135,12 @@ class HistoryRecovery {
       truncated = listing.truncated
       for (const c of listing.cores) jobs.push({ key: c.key, from: c.blocksCleared, candidates, expect: null, origin: 'listing' })
     }
-    let swappedCount = 0
-    for (const { contact, keys } of swapped) {
+    let namedCount = 0
+    for (const { contact, keys, mine = true } of named) {
       const own = contactKeys(this.identity, [contact])
       for (const k of keys || []) {
-        if (!own.length || ++swappedCount > this.options.maxSwappedCores) break
-        jobs.push({ key: hexOf(toKey(k, 'history key')), from: 0, candidates: own, expect: this.self, origin: 'swap' })
+        if (!own.length || ++namedCount > this.options.maxNamedCores) break
+        jobs.push({ key: hexOf(toKey(k, 'core key')), from: 0, candidates: own, expect: mine ? this.self : null, origin: mine ? 'swap' : 'named' })
       }
     }
     const counts = { cores: jobs.length, unavailable: 0, unmatched: 0, matched: 0, imported: 0, missing: 0, undecodable: 0, control: 0, rejected: 0 }
