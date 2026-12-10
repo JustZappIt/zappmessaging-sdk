@@ -27,6 +27,7 @@ async function purgeStoredCore (store, discoveryKey) {
   const open = store.cores.resume(id)
   if (open) {
     if (open.hasSession()) throw new Error('Close every session of the core before purging it')
+    await settleCore(open)
     await open.close()
   }
 
@@ -55,10 +56,41 @@ async function purgeStoredCore (store, discoveryKey) {
   return true
 }
 
+/**
+ * Wait until a core has finished writing the blocks peers already sent it.
+ * `core` is Hypercore's shared core: a session's `.core`, or
+ * `store.cores.resume()`. Call it once the core's connections are gone and
+ * before the core or its store closes.
+ *
+ * Hypercore 11.28 closes a core without waiting for a block it is still
+ * verifying: the block is written, and then hypercore reads the closed
+ * storage from a promise nobody handles ("RocksDB session is closed", an
+ * unhandled rejection after close; later hypercore releases return early
+ * once the replicator is destroyed). A batch holds the replication lock
+ * while it is verified and the core's lock while it is written, so taking
+ * each in turn waits out every batch already queued. Bounded, so a peer that
+ * is still sending can't hold a close open.
+ */
+async function settleCore (core) {
+  const rx = core && core.replicator && core.replicator._rxLock
+  const mutex = core && core.state && core.state.mutex
+  if (!rx || !mutex) return
+  for (let i = 0; i < 4 && !core.closing && !(rx.idle() && mutex.idle()); i++) {
+    try {
+      await rx.lock()
+      rx.unlock()
+      await mutex.lock()
+      mutex.unlock()
+    } catch (_) {
+      return // a lock destroyed meanwhile: the core closed
+    }
+  }
+}
+
 /** The discovery key stored under a core name of this store, or null (nothing is created). */
 async function storedDiscoveryKey (store, name) {
   await store.ready()
   return store.storage.getAlias({ name, namespace: store.ns })
 }
 
-module.exports = { purgeStoredCore, storedDiscoveryKey }
+module.exports = { purgeStoredCore, storedDiscoveryKey, settleCore }

@@ -19,6 +19,7 @@
 const b4a = require('b4a')
 const { deriveDirectKey, deriveGroupKey } = require('../conversation-keys')
 const { validateRecord, signCoreBinding, TYPES, encodeRecord } = require('./records')
+const { settleCore } = require('./core-purge')
 
 const CURSOR_PREFIX = 'v3/cursor/'
 
@@ -295,10 +296,19 @@ class CoreSync {
     return closed
   }
 
+  /**
+   * Close every core. The store keeps a core open for a while after its last
+   * session closes, and may still be writing a block a peer sent before the
+   * connections dropped: wait for that (settleCore), so the store can close
+   * right after us.
+   */
   async close () {
     this.closed = true
     const closing = []
-    for (const entry of this.cores.values()) closing.push(entry.core.close().catch(() => {}))
+    for (const entry of this.cores.values()) {
+      const core = entry.core.core
+      closing.push(entry.core.close().catch(() => {}).then(() => settleCore(core)))
+    }
     await Promise.all(closing)
     this.cores.clear()
   }
