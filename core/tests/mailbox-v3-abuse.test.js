@@ -25,6 +25,7 @@ const { MailboxStore, BLOCK } = require('../../server/mailbox/store')
 const { NonceTable } = require('../../server/mailbox/nonces')
 const { DAY } = require('../../server/mailbox/config')
 const { startMailbox, ORIGIN } = require('./helpers/mailbox-server')
+const { sourceAddress } = require('../../server/mailbox/http')
 
 const tag = () => b4a.toString(hcrypto.randomBytes(32), 'hex')
 const box = (n = 300) => hcrypto.randomBytes(n)
@@ -140,8 +141,23 @@ test('M7 (g) deposits per source per day are capped per mailbox; others are unaf
   // Only the address the terminator saw counts: a client-supplied prefix doesn't.
   assert.equal((await send('10.0.0.9, 198.51.100.1')).status, 429)
   assert.equal((await send('198.51.100.2')).status, 200)
+  // IPv6 counts per /64, so one host's addresses share one allowance.
+  for (const a of ['2001:db8:1:2::1', '2001:db8:1:2::2', '2001:db8:1:2:ffff::3']) assert.equal((await send(a)).status, 200)
+  assert.equal((await send('2001:db8:1:2:0:0:0:4')).status, 429)
+  assert.equal((await send('2001:db8:1:3::1')).status, 200)
   env.clock.offset += DAY
   assert.equal((await send('198.51.100.1')).status, 200)
+})
+
+test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
+  assert.equal(sourceAddress('198.51.100.7'), '198.51.100.7')
+  assert.equal(sourceAddress('::ffff:198.51.100.7'), '198.51.100.7')
+  assert.equal(sourceAddress('2001:db8:a:b:c:d:e:f'), '2001:db8:a:b::/64')
+  assert.equal(sourceAddress('2001:0db8:000a:000b::1'), '2001:db8:a:b::/64')
+  assert.equal(sourceAddress('2001:db8::1'), '2001:db8:0:0::/64')
+  assert.equal(sourceAddress('::1'), '0:0:0:0::/64')
+  assert.equal(sourceAddress('fe80::1%en0'), 'fe80:0:0:0::/64')
+  assert.equal(sourceAddress('not an address'), 'not an address')
 })
 
 test('M7 (b3) the daily sweep removes entries and dedupe records 30 days after deposit, on disk, unread', async t => {

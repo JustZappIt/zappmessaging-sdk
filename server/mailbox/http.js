@@ -19,6 +19,7 @@
  */
 
 const http = require('http')
+const net = require('net')
 const crypto = require('crypto')
 const { ApiError } = require('../blind-api/holds')
 const { aggregateLimiter, readBody, parseJson } = require('../blind-api/http')
@@ -29,6 +30,24 @@ const V1_BODY = v1.MAX_HTTP_BODY_BYTES
 // A full 96 KiB box is 128 KiB of base64, plus the stamp and the JSON.
 const V3_PUT_BODY = 136 * 1024
 const V3_READ_BODY = 16 * 1024
+
+/**
+ * One source per IPv4 address or IPv6 /64: a single host is routinely given
+ * a whole /64, so counting each IPv6 address apart would hand one flooder
+ * endless sources (and fresh daily caps).
+ * @param {string} address
+ */
+function sourceAddress (address) {
+  const a = address.split('%')[0]
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(a)
+  if (mapped) return mapped[1]
+  if (!net.isIPv6(a)) return a
+  const [head, tail] = a.toLowerCase().split('::')
+  const h = head ? head.split(':') : []
+  const t = tail ? tail.split(':') : []
+  const groups = tail === undefined ? h : [...h, ...new Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t]
+  return groups.slice(0, 4).map(g => parseInt(g, 16).toString(16)).join(':') + '::/64'
+}
 
 /**
  * @param {object} o
@@ -71,7 +90,7 @@ function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now
       if (typeof header === 'string') address = header.split(',').pop().trim()
     }
     if (!address) address = request.socket.remoteAddress || ''
-    return crypto.createHmac('sha256', salt).update(address).digest('hex').slice(0, 16)
+    return crypto.createHmac('sha256', salt).update(sourceAddress(address)).digest('hex').slice(0, 16)
   }
 
   function send (response, status, body, headers = {}) {
@@ -189,4 +208,4 @@ function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now
   return server
 }
 
-module.exports = { createMailboxHttp, V3_PUT_BODY, V3_READ_BODY }
+module.exports = { createMailboxHttp, sourceAddress, V3_PUT_BODY, V3_READ_BODY }
