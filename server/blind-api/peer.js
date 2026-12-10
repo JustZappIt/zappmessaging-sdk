@@ -340,8 +340,11 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
    * A v2 core whose every block aged out: storage (and its Merkle tree) is
    * purged, the record stays with blocksCleared at its length and without
    * referrer, so a phone re-registering it uploads only new blocks.
+   * Resolves false, and leaves the core, if it holds blocks at or past
+   * `aged` (the caller decided from a record the blind peer had not yet
+   * updated with them).
    */
-  async function tombstone (hex) {
+  async function tombstone (hex, { aged = Infinity } = {}) {
     return withLock(async () => {
       if (db.updated()) await db.flush()
       const key = keyOf(hex)
@@ -352,6 +355,7 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
       const length = Math.max(session.length, before.length, before.blocksCleared)
       const bytes = Math.max(session.byteLength, before.bytesCleared + before.bytesAllocated)
       await session.close()
+      if (length > aged) return false
       await purgeCore(blindPeer.store, key)
       if (db.updated()) await db.flush()
       const record = await db.getCoreRecord(key)

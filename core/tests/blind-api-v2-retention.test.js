@@ -179,3 +179,24 @@ test('SR (b3): before the v2 sweep starts, arrival times older than 30 days are 
   assert.deepEqual((await bp.api.state.get('a', key)).cp, [[3, t0 + 7200000]])
   assert.deepEqual((await blocksHeld(bp.blindPeer, dm)).held, [0, 1, 2], 'nothing swept before the start')
 })
+
+test('v2: blocks the blind peer has not written to its record yet are not swept with the aged ones', async t => {
+  const { bp, dm, alice } = await deployedOver(t, { sweepAfter: 0 })
+  bp.clock.offset += 15 * DAY
+  // The blind peer writes a grown core's record just after the blocks land
+  // (its flush); the sweep runs in that moment.
+  const flush = bp.blindPeer.flush
+  bp.blindPeer.flush = async () => {}
+  t.after(() => { bp.blindPeer.flush = flush })
+  await dm.append([b4a.from('four'), b4a.from('five')])
+  await alice.register(dm)
+  await until(async () => (await blocksHeld(bp.blindPeer, dm)).held.length === 5)
+  await bp.api.flush()
+  bp.clock.offset += 16 * DAY
+  assert.equal((await bp.blindPeer.db.getCoreRecord(dm.key)).length, 3, 'the record still has the old length')
+  await bp.api.sweep()
+  assert.deepEqual((await blocksHeld(bp.blindPeer, dm)).held, [3, 4])
+  const record = await bp.blindPeer.db.getCoreRecord(dm.key)
+  assert.equal(record.blocksCleared, 3)
+  assert.equal(await bp.api.state.get('t', hex(dm.key)), null, 'not a tombstone')
+})
