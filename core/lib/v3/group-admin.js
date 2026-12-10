@@ -198,6 +198,7 @@ class GroupAdmin {
     if (state.epoch >= epoch) return false
     await m._closeSession(state.id)
     state.switchEpoch(groupId, epoch, skipped)
+    await m.sync.closeUnlisted(state)
     state.rotation = { index: state.rotation.index + 1, startedAt: m.now() }
     await m.sync.ensureWriter(state)
     if (prepare) prepare()
@@ -284,7 +285,7 @@ class GroupAdmin {
       return true
     }
     if (!state.rekeyWaiting[member]) return false
-    const result = state.setCore(member, binding)
+    const result = state.setCore(member, binding, this.m.now())
     if (result === 'new') {
       await this.m._appendTracked(state, { v: 3, t: RECORD.MEMBER_ADDED, ts: this.m.now(), member, name: '', core: normalizeBinding(state.members.get(member).current) })
       await this.m._coreLearned(state, member)
@@ -302,7 +303,7 @@ class GroupAdmin {
     if (!state.pending.has(member) && !state.isMember(member)) return
     const wasMember = state.isMember(member)
     state.addMember(member)
-    const result = state.setCore(member, binding)
+    const result = state.setCore(member, binding, m.now())
     if (result !== 'new') {
       // A bad core, or the same join arriving twice (mailbox and channel).
       if (!wasMember) {
@@ -346,7 +347,7 @@ class GroupAdmin {
     state.epoch = invite.epoch
     for (const mem of invite.members) {
       state.addMember(mem.identity, { name: mem.name })
-      if (mem.core) state.setCore(mem.identity, mem.core)
+      if (mem.core) state.setCore(mem.identity, mem.core, m.now())
     }
     state.addMember(m.self)
     await m._activate(state, { fresh: true })
@@ -376,7 +377,7 @@ class GroupAdmin {
         state.joinPending = true
       }
     })
-    const learned = invite.members.filter(mem => mem.core && mem.identity !== m.self && state.setCore(mem.identity, mem.core) === 'new')
+    const learned = invite.members.filter(mem => mem.core && mem.identity !== m.self && state.setCore(mem.identity, mem.core, m.now()) === 'new')
     for (const mem of learned) await m._coreLearned(state, mem.identity)
     await this._sendJoin(state)
     m.emit('rekeyed', { conversationId: state.id, epoch: state.epoch })

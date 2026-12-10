@@ -154,7 +154,7 @@ class Messenger extends EventEmitter {
     if (!state) {
       const held = (await this.deletion.isDeleted(id)) ? await this.deletion.reopen(id) : null
       state = new ConversationState({ id, kind: 'dm', secret: kdf.dmSecret(this.identity, peer), self: this.self, peer })
-      if (held && held.sender === peer) state.setCore(peer, validateInvite(held.payload).core)
+      if (held && held.sender === peer) state.setCore(peer, validateInvite(held.payload).core, this.now())
       await this._activate(state, { fresh: true })
     }
     await this._deposit(peer, { v: 3, t: INVITE.DM, ts: this.now(), name, core: normalizeBinding(this._myBinding(state)) })
@@ -308,7 +308,7 @@ class Messenger extends EventEmitter {
       let state = this.states.get(id)
       const fresh = !state
       if (fresh) state = new ConversationState({ id, kind: 'dm', secret: kdf.dmSecret(this.identity, sender), self: this.self, peer: sender })
-      if (state.setCore(sender, invite.core) === 'invalid') return true
+      if (state.setCore(sender, invite.core, this.now()) === 'invalid') return true
       if (fresh) {
         await this._activate(state, { fresh: true })
         await this._deposit(sender, { v: 3, t: INVITE.DM, ts: this.now(), name: '', core: normalizeBinding(this._myBinding(state)) })
@@ -387,7 +387,7 @@ class Messenger extends EventEmitter {
           if (state.pending.has(from)) break
         }
         if (!state.isMember(from)) break
-        const result = state.setCore(from, value.current)
+        const result = state.setCore(from, value.current, this.now())
         let changed = result === 'new' || result === 'history'
         for (const p of value.previous) changed = state.addPreviousCore(from, p) || changed
         if (changed) await this._coreLearned(state, from)
@@ -428,7 +428,7 @@ class Messenger extends EventEmitter {
       // successor is history we may still need, never newer than what we have.
       const current = state.members.get(writer)?.current
       const learned = current && current.key === coreKey
-        ? ['new', 'history'].includes(state.setCore(writer, record.core))
+        ? ['new', 'history'].includes(state.setCore(writer, record.core, this.now()))
         : state.addPreviousCore(writer, record.core)
       if (learned) await this._coreLearned(state, writer)
       return
@@ -447,7 +447,7 @@ class Messenger extends EventEmitter {
       if (record.core) {
         learned = (state.members.get(record.member).current
           ? state.addPreviousCore(record.member, record.core)
-          : ['new', 'history'].includes(state.setCore(record.member, record.core))) || learned
+          : ['new', 'history'].includes(state.setCore(record.member, record.core, this.now()))) || learned
       }
       if (learned) await this._coreLearned(state, record.member)
     } else if (record.t === RECORD.MEMBER_REMOVED) {
@@ -484,6 +484,7 @@ class Messenger extends EventEmitter {
         if (entry) this._sessionOf(state.id, s => s.forEachPeer(p => entry.core.replicate(p.conn)))
       }
     }
+    await this.sync.closeUnlisted(state)
     await this._save(state)
     this._coresChanged(state)
   }

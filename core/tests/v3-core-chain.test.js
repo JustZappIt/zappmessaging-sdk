@@ -67,6 +67,48 @@ test('a reader that knows only the first core follows next-core records to the c
   assert.equal(bIn[0].coreKey, firstCore)
 })
 
+test('SR M1: a core that leaves current and previous is closed, not left replicating', async (t) => {
+  const server = new FakeMailboxServer()
+  const storeA = new Corestore(tmp(t))
+  const storeB = new Corestore(tmp(t))
+  const alice = crypto.keyPair()
+  const bob = crypto.keyPair()
+  const a = new Messenger({ identity: alice, store: storeA, mailbox: server.transport() })
+  const b = new Messenger({ identity: bob, store: storeB, mailbox: server.transport() })
+  t.after(async () => {
+    await a.close()
+    await b.close()
+    await storeA.close()
+    await storeB.close()
+  })
+  await a.ready()
+  await b.ready()
+  const conv = await a.startDirect(b4a.toString(bob.publicKey, 'hex'))
+  await b.drainMailbox()
+  const aliceHex = b4a.toString(alice.publicKey, 'hex')
+  const firstCore = b.conversation(conv).members.get(aliceHex).current.key
+
+  // Six rotations: the first core falls past the four previous ones.
+  for (let n = 1; n <= 6; n++) {
+    await a.send(conv, { n })
+    await a.rotateCore(conv)
+  }
+  await a.send(conv, { n: 7 })
+
+  const bIn = inbox(b)
+  const s1 = storeA.replicate(true)
+  const s2 = storeB.replicate(false)
+  s1.pipe(s2).pipe(s1)
+  t.after(() => { s1.destroy(); s2.destroy() })
+  await until(() => bIn.length === 7, { what: 'all seven messages across six rotations' })
+
+  const state = b.conversation(conv)
+  assert.ok(state.dropped.includes(firstCore))
+  assert.equal(b.sync.entry(firstCore), null, 'the dropped core is closed')
+  const open = [...b.sync.cores.values()].filter(e => e.writer === aliceHex)
+  assert.deepEqual(open.map(e => e.key).sort(), state.allCores().filter(c => c.identity === aliceHex).map(c => c.key).sort())
+})
+
 test('a next-core record pointing at a core the writer did not sign is ignored', async (t) => {
   const server = new FakeMailboxServer()
   const storeA = new Corestore(tmp(t))

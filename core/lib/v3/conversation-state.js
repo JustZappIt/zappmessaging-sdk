@@ -36,6 +36,14 @@ const { verifyCoreBinding, normalizeBinding } = require('./records')
 const MAX_PREVIOUS_CORES = 4
 const MAX_PAST_EPOCHS = 4
 const MAX_DROPPED = 1024
+// A member's current core may change (rotation, a new device) at most
+// CORE_CHANGE_BURST times at once, then once an hour (SR M1). Honest members
+// change it every 30 days; the burst covers a reader following a chain of
+// next-core records after months away (the longest chain anyone still serves
+// is MAX_PREVIOUS_CORES links) plus a new device. A re-key empties every
+// current core, so the core that follows it is not a change.
+const CORE_CHANGE_BURST = 8
+const CORE_CHANGE_REFILL_MS = 60 * 60 * 1000
 const ROSTER_PREFIX = 'zapp-roster:v3'
 const ZERO_KEY = b4a.alloc(32)
 const HEX32 = /^[0-9a-f]{64}$/
@@ -44,6 +52,19 @@ function hex32 (value, name) {
   const out = (b4a.isBuffer(value) ? b4a.toString(value, 'hex') : String(value || '')).toLowerCase()
   if (!HEX32.test(out)) throw new Error(name + ' must be a 32-byte hex key')
   return out
+}
+
+/** Spend one of `member`'s core changes (a token bucket kept on the member). */
+function takeCoreChange (member, now) {
+  const c = validChanges(member.changes) ? member.changes : { tokens: CORE_CHANGE_BURST, at: now }
+  const tokens = Math.min(CORE_CHANGE_BURST, c.tokens + Math.max(0, now - c.at) / CORE_CHANGE_REFILL_MS)
+  if (tokens < 1) return false
+  member.changes = { tokens: tokens - 1, at: now }
+  return true
+}
+
+function validChanges (c) {
+  return !!c && Number.isFinite(c.tokens) && c.tokens >= 0 && Number.isFinite(c.at)
 }
 
 class ConversationState {
@@ -172,9 +193,10 @@ class ConversationState {
    * A core of an earlier epoch is only kept as history.
    * Returns 'new' | 'same' | 'previous' (a core we already had as previous,
    * e.g. an out-of-date announcement) | 'history' (an earlier epoch's core,
-   * newly kept as previous) | 'invalid'.
+   * newly kept as previous) | 'limited' (another member replaced its current
+   * core too often; ignored) | 'invalid'.
    */
-  setCore (identity, binding) {
+  setCore (identity, binding, now = Date.now()) {
     const id = hex32(identity, 'identity')
     const member = this.members.get(id)
     const b = normalizeBinding(binding)
@@ -185,6 +207,7 @@ class ConversationState {
     if (member.previous.some(p => p.key === b.key)) return 'previous'
     if (epoch !== this.epoch) return this.addPreviousCore(id, b) ? 'history' : 'previous'
     if (member.current) {
+      if (id !== this.self && !takeCoreChange(member, now)) return 'limited'
       member.previous.unshift(member.current)
       this._drop(member.previous.splice(MAX_PREVIOUS_CORES))
     }
@@ -347,7 +370,8 @@ class ConversationState {
         name: m.name || '',
         current: m.current ? withEpoch(m.current) : null,
         previous: (m.previous || []).map(withEpoch).filter(Boolean),
-        since: m.since || 0
+        since: m.since || 0,
+        ...(validChanges(m.changes) ? { changes: { tokens: m.changes.tokens, at: m.changes.at } } : {})
       })
       state.order.push(m.identity)
     }
@@ -357,4 +381,4 @@ class ConversationState {
   }
 }
 
-module.exports = { ConversationState, MAX_PREVIOUS_CORES, MAX_PAST_EPOCHS, hex32 }
+module.exports = { ConversationState, MAX_PREVIOUS_CORES, MAX_PAST_EPOCHS, CORE_CHANGE_BURST, CORE_CHANGE_REFILL_MS, hex32 }

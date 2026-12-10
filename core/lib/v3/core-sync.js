@@ -279,6 +279,21 @@ class CoreSync {
   }
 
   /**
+   * Close the members' cores of `state` that are no longer listed as anyone's
+   * current or previous core (pushed past MAX_PREVIOUS_CORES, or by an epoch
+   * switch), so a member changing cores never leaves old ones replicating.
+   * Their storage stays, in `state.dropped`, for deleting the conversation.
+   */
+  async closeUnlisted (state) {
+    const listed = new Set(state.allCores().map(c => c.key))
+    const gone = []
+    for (const [key, entry] of this.cores) {
+      if (entry.state.id === state.id && !entry.writable && !listed.has(key)) gone.push(key)
+    }
+    await this.closeCores(gone)
+  }
+
+  /**
    * A deleted conversation: close every core of it we track, ours included,
    * and drop the read cursors of `keys` (every core it ever knew). Returns
    * the discovery keys of the cores that were open.

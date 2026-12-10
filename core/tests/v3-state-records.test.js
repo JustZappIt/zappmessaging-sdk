@@ -91,6 +91,26 @@ test('cores that leave the state (past the previous cap, a removed member\'s) ar
   assert.deepEqual(ConversationState.fromJSON(JSON.parse(JSON.stringify(state.toJSON()))).dropped, state.dropped)
 })
 
+test('SR M1: a member replacing its current core is limited to a burst, then one an hour', () => {
+  const state = group()
+  const t0 = Date.UTC(2026, 11, 10)
+  const bind = (i) => records.signCoreBinding(alice, state.ctx, corePair(i))
+  // The first core is not a change; a chain of 8 next-cores read at once is.
+  assert.equal(state.setCore(hex(alice), bind(1), t0), 'new')
+  for (let i = 2; i <= 9; i++) assert.equal(state.setCore(hex(alice), bind(i), t0), 'new')
+  assert.equal(state.setCore(hex(alice), bind(10), t0 + 60 * 1000), 'limited')
+  assert.equal(state.members.get(hex(alice)).current.key, coreKeyHex(9))
+  // The limit survives a restart, and refills one change an hour.
+  const back = ConversationState.fromJSON(JSON.parse(JSON.stringify(state.toJSON())))
+  assert.equal(back.setCore(hex(alice), bind(10), t0 + 30 * 60 * 1000), 'limited')
+  assert.equal(back.setCore(hex(alice), bind(10), t0 + 60 * 60 * 1000), 'new')
+  assert.equal(back.setCore(hex(alice), bind(11), t0 + 61 * 60 * 1000), 'limited')
+  // Other members have their own budget; our own cores are never limited.
+  assert.equal(back.setCore(hex(bob), records.signCoreBinding(bob, state.ctx, corePair(20)), t0), 'new')
+  assert.equal(back.setCore(hex(bob), records.signCoreBinding(bob, state.ctx, corePair(21)), t0), 'new')
+  for (let i = 30; i < 45; i++) assert.equal(back.setCore(hex(owner), records.signCoreBinding(owner, state.ctx, corePair(i)), t0), 'new')
+})
+
 test('group-state order is by identity, whatever the arrival order', () => {
   const a = group()
   const b = new ConversationState({ id: 'x', kind: 'group', secret: kdf.groupSecret(groupId), self: hex(bob), owner: hex(owner), groupId: b4a.toString(groupId, 'hex') })
