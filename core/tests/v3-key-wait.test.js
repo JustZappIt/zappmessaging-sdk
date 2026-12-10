@@ -70,6 +70,7 @@ async function harness (t) {
   }
   t.after(async () => {
     for (const p of peers) await p.messenger.close().catch(() => {})
+    await new Promise(resolve => setTimeout(resolve, 300)) // a block mid-verify finishes
     await h.teardown()
   })
   return h
