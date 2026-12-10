@@ -16,7 +16,10 @@
  *
  * `named` cores are ones someone told us the key of: `mine: true` for the
  * swap (cores we wrote from the old phone), `mine: false` for M10b's import
- * session (H3: a phone's `__core_keys` name its own DM core to us).
+ * session (H3: a phone's `__core_keys` name its own DM core to us). A named
+ * core with `group` (the v2 group id, M10b's H5) is that member's core in
+ * the group: it is read under the group's key, and only records for that
+ * group, written by that member, are imported (`meta.topic` names it).
  *
  * - `call` is M5's jsonCall(request): the listing goes as route class
  *   `history-listing`, which W7 sends over Nym only, never directly.
@@ -50,6 +53,8 @@ const hcrypto = require('hypercore-crypto')
 const history = require('./history')
 const { contactKeys, findOwner, openBlock, toMessage, MAX_RECORD, PADDING } = require('./history-match')
 const { toKey, requireIdentity } = require('./kdf')
+const { deriveGroupKey } = require('../conversation-keys')
+const { deriveGroupChatTopic } = require('../rooms')
 
 const DEFAULTS = Object.freeze({
   probeTimeoutMs: 15000,
@@ -138,11 +143,14 @@ class HistoryRecovery {
       for (const c of listing.cores) jobs.push({ key: c.key, from: c.blocksCleared, candidates, expect: null, origin: 'listing' })
     }
     let namedCount = 0
-    for (const { contact, keys, mine = true } of named) {
-      const own = contactKeys(this.identity, [contact])
+    for (const { contact, keys, mine = true, group = null } of named) {
+      const topic = group ? hexOf(deriveGroupChatTopic(hexOf(toKey(group, 'group id')))) : null
+      const own = topic
+        ? (mine ? [] : [{ contact: hexOf(toKey(contact, 'contact')), keys: [deriveGroupKey(hexOf(toKey(group, 'group id')), 0)] }])
+        : contactKeys(this.identity, [contact])
       for (const k of keys || []) {
         if (!own.length || ++namedCount > this.options.maxNamedCores) break
-        jobs.push({ key: hexOf(toKey(k, 'core key')), from: 0, candidates: own, expect: mine ? this.self : null, origin: mine ? 'swap' : 'named' })
+        jobs.push({ key: hexOf(toKey(k, 'core key')), from: 0, candidates: own, expect: mine ? this.self : null, origin: mine ? 'swap' : 'named', topic })
       }
     }
     // One read per core: the first job naming it wins (the listing's).
@@ -229,7 +237,7 @@ class HistoryRecovery {
           counts.undecodable++
           continue
         }
-        const { record, reject } = toMessage(value, sender)
+        const { record, reject } = toMessage(value, sender, { groupTopicHex: job.topic })
         if (!record) {
           counts[reject === 'control' ? 'control' : 'rejected']++
           continue
@@ -238,13 +246,13 @@ class HistoryRecovery {
         records.push(record)
         if (records.length >= this.options.batch) {
           counts.imported += records.length
-          await onRecords(owner.contact, records, { origin: job.origin, core: job.key })
+          await onRecords(owner.contact, records, meta(job))
           records = []
         }
       }
       if (records.length) {
         counts.imported += records.length
-        await onRecords(owner.contact, records, { origin: job.origin, core: job.key })
+        await onRecords(owner.contact, records, meta(job))
       }
       return owner.contact
     } finally {
@@ -302,6 +310,10 @@ class HistoryRecovery {
     this.closed = true
     if (this._link) await this._link.close().catch(() => {})
   }
+}
+
+function meta (job) {
+  return job.topic ? { origin: job.origin, core: job.key, topic: job.topic } : { origin: job.origin, core: job.key }
 }
 
 function sleep (ms) {
