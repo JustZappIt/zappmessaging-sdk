@@ -128,7 +128,7 @@ class HistoryRecovery {
   async _recover ({ contacts = [], listing = null, named = [], onRecords = () => {}, onProgress = () => {} }) {
     if (this.closed) throw new Error('history: recovery closed')
     const candidates = contactKeys(this.identity, contacts)
-    const jobs = []
+    let jobs = []
     let truncated = false
     if (candidates.length) {
       if (!listing) listing = await this.listing()
@@ -143,7 +143,10 @@ class HistoryRecovery {
         jobs.push({ key: hexOf(toKey(k, 'core key')), from: 0, candidates: own, expect: mine ? this.self : null, origin: mine ? 'swap' : 'named' })
       }
     }
-    const counts = { cores: jobs.length, unavailable: 0, unmatched: 0, matched: 0, imported: 0, missing: 0, undecodable: 0, control: 0, rejected: 0 }
+    // One read per core: the first job naming it wins (the listing's).
+    const keys = new Set()
+    jobs = jobs.filter(j => !keys.has(j.key) && keys.add(j.key))
+    const counts = { cores: jobs.length, skipped: 0, unavailable: 0, unmatched: 0, matched: 0, imported: 0, missing: 0, undecodable: 0, control: 0, rejected: 0 }
     const matched = new Map()
     if (!jobs.length) return { matched, counts, truncated }
 
@@ -175,7 +178,7 @@ class HistoryRecovery {
     // earlier run read was cleared, so a retry reads it again.
     if (core.writable || core.contiguousLength > 0 || (core.length > 0 && await core.has(core.length - 1))) {
       await core.close().catch(() => {})
-      counts.unmatched++
+      counts.skipped++
       return null
     }
     try {

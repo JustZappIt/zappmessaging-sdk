@@ -198,6 +198,7 @@ test('the swap: the contact hands back our own old core; only our own messages i
     assert.equal(r.origin, 'swap')
   }
   assert.equal(result.counts.rejected, 1, 'a record by M in that core is not ours')
+  assert.equal(result.counts.skipped, 1, 'her writer core was left alone')
   assert.equal(result.matched.size, 0, 'swapped cores are never offered back')
   assert.deepEqual(b4a.toString(await own.get(0)), 'keep me')
 })
@@ -261,11 +262,12 @@ test('M10b seam: a core the contact names itself (H3) imports the contact\'s sid
   const a = collector()
   const b = collector()
   const [first, second] = await Promise.all([
-    recovery.recover({ named: [{ contact: aHex, keys: [hex(dm.key)], mine: false }], onRecords: a.fn }),
+    recovery.recover({ named: [{ contact: aHex, keys: [hex(dm.key), hex(dm.key)], mine: false }], onRecords: a.fn }),
     recovery.recover({ contacts: [aHex], onRecords: b.fn })
   ])
   assert.deepEqual(a.got.get(aHex).map(r => [r.content, r.isFromMe, r.origin]), [['queued for you', false, 'named']])
   assert.equal(first.matched.size, 0)
+  assert.equal(first.counts.cores, 1, 'a key named twice is read once')
   assert.deepEqual(b.got.get(aHex).map(r => r.content), ['queued for you'], 'the second run read it again after the first cleared it')
   assert.deepEqual(second.matched.get(aHex), [hex(dm.key)])
   assert.equal(calls.length, 1)
