@@ -25,7 +25,7 @@ const { MailboxStore, BLOCK } = require('../../server/mailbox/store')
 const { NonceTable } = require('../../server/mailbox/nonces')
 const { DAY } = require('../../server/mailbox/config')
 const { startMailbox, ORIGIN } = require('./helpers/mailbox-server')
-const { sourceAddress } = require('../../server/mailbox/http')
+const { sourceAddress, sourceGroup, hashSource } = require('../../server/mailbox/http')
 const phone = require('../lib/invite-mailbox')
 
 const tag = () => b4a.toString(hcrypto.randomBytes(32), 'hex')
@@ -44,7 +44,7 @@ const count = (s, t) => s.listV3(t, 1 << 20).entries.length
 
 test('M7 (g) flood: a source spraying many recipients never evicts others\' mail; it fills only what it can push itself out of', async t => {
   // Room for 30 one-block files.
-  const s = store(t, { diskBudgetBytes: 30 * BLOCK })
+  const s = store(t, { v3DiskBudgetBytes: 30 * BLOCK })
   const victims = []
   for (let i = 0; i < 5; i++) {
     const v = tag()
@@ -80,7 +80,7 @@ test('M7 (g) flood: a source spraying many recipients never evicts others\' mail
 })
 
 test('H4 restart: what was stored before a restart ranks by day, so a flood present at the restart goes first and an earlier day\'s mail stays', async t => {
-  const s = store(t, { diskBudgetBytes: 8 * BLOCK })
+  const s = store(t, { v3DiskBudgetBytes: 8 * BLOCK })
   const friend = tag()
   s.putV3(friend, box(), 'friend')
   const flood = []
@@ -96,7 +96,7 @@ test('H4 restart: what was stored before a restart ranks by day, so a flood pres
   fs.utimesSync(file(friend), ago(3 * DAY), ago(3 * DAY))
   flood.forEach((to, i) => fs.utimesSync(file(to), ago(DAY - i * 1000), ago(DAY - i * 1000)))
 
-  const again = new MailboxStore({ directory: s.directory, diskBudgetBytes: 8 * BLOCK })
+  const again = new MailboxStore({ directory: s.directory, v3DiskBudgetBytes: 8 * BLOCK })
   assert.equal(again.total, 8 * BLOCK, 'the disk charge is rebuilt from file sizes')
   for (let i = 0; i < 6; i++) again.putV3(tag(), box(), 'newcomer-' + i)
   assert.deepEqual(flood.map(to => count(again, to)), [1, 0, 0, 0, 0, 0, 0], 'the flood\'s day goes, newest first')
@@ -126,7 +126,7 @@ test('H4 restart: entries from before a restart are evicted for the disk only, n
 })
 
 test('M7 (g), owner decision on H4: an entry older than 24 h stays evictable by a smaller depositor, even after the hourly prune', async t => {
-  const s = store(t, { diskBudgetBytes: 2 * BLOCK })
+  const s = store(t, { v3DiskBudgetBytes: 2 * BLOCK })
   const old = tag()
   s.putV3(old, box(1000), 'flooder')
   s.clock.offset += DAY + 1000
@@ -149,7 +149,7 @@ test('M7 (g), owner decision on H4: an entry older than 24 h stays evictable by 
 
 test('H4: a 25-hour-old and a 29-day-old flood are evictable by a smaller depositor', async t => {
   for (const age of [25 * 60 * 60 * 1000, 29 * DAY]) {
-    const s = store(t, { diskBudgetBytes: 10 * BLOCK })
+    const s = store(t, { v3DiskBudgetBytes: 10 * BLOCK })
     const friend = tag()
     s.putV3(friend, box(), 'friend')
     const flood = []
@@ -199,6 +199,46 @@ test('H4: the depositor bookkeeping is bounded; a flood that fills it is evicted
   assert.equal(count(s, friend), 1)
   assert.ok(s.recent.size <= 10)
   assert.ok(s.sourceBytes.size <= 10)
+})
+
+test('SR follow-up: phones\' v1 mail and the web\'s v3 mail have their own disk budgets; a v1 flood can\'t evict web invites', async t => {
+  const s = store(t, { v1DiskBudgetBytes: 4 * BLOCK, v3DiskBudgetBytes: 4 * BLOCK })
+  const v1Put = (into, source) => {
+    const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+    into.put(to, phone.encryptInvite({ type: 'direct_invite' }, hcrypto.keyPair(), to), null, source)
+    return to
+  }
+  // Web invites all arrive from one Nym exit: the largest source.
+  const web = []
+  for (let i = 0; i < 3; i++) {
+    const to = tag()
+    s.putV3(to, box(1000), 'nym-exit')
+    web.push(to)
+  }
+  // A v1 flood from many small sources fills the phones' share, then can
+  // only be refused: no v1 source is larger, and the web's is out of reach.
+  for (let i = 0; i < 4; i++) v1Put(s, 'phone-' + i)
+  for (let i = 4; i < 8; i++) assert.throws(() => v1Put(s, 'phone-' + i), /is full/)
+  for (const to of web) assert.equal(count(s, to), 1, 'every web invite stays')
+  assert.equal(s.stats().evicted, 0)
+  // The web's share still has room for the next web invite.
+  const next = tag()
+  s.putV3(next, box(1000), 'nym-exit')
+  assert.equal(count(s, next), 1)
+  assert.deepEqual([s.stats().diskBytesV1, s.stats().diskBytesV3], [4 * BLOCK, 4 * BLOCK])
+  // And a v3 flood under pressure evicts within the web's share only.
+  s.putV3(tag(), box(), 'newcomer')
+  assert.equal(s.stats().evicted, 1)
+  assert.equal(count(s, next), 0, 'the largest web source\'s newest entry made room')
+  assert.equal(s.stats().diskBytesV1, 4 * BLOCK)
+
+  // The depositor bookkeeping is split the same way.
+  const few = store(t, { maxRecent: 3 })
+  for (let i = 0; i < 3; i++) v1Put(few, 'phone-' + i)
+  assert.throws(() => v1Put(few, 'phone-3'), /is full/)
+  const invite = tag()
+  few.putV3(invite, box(1000), 'nym-exit')
+  assert.equal(count(few, invite), 1, 'a v1 flood of the bookkeeping doesn\'t refuse the web')
 })
 
 test('M7 (g) a full mailbox refuses and pushes nothing out: a few addresses can\'t delete a pending invite', async t => {
@@ -258,6 +298,61 @@ test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
   assert.equal(sourceAddress('fe80::1%en0'), 'fe80:0:0:0::/64')
   assert.equal(sourceAddress('not an address'), 'not an address')
 })
+
+test('SR follow-up sources: an IPv6 /64 is capped per day as itself and ranked in its /48; IPv4 is unchanged', () => {
+  assert.equal(sourceGroup('2001:db8:a:b:c:d:e:f'), '2001:db8:a::/48')
+  assert.equal(sourceGroup('2001:0db8:000a:ffff::1'), '2001:db8:a::/48')
+  assert.equal(sourceGroup('::ffff:198.51.100.7'), '198.51.100.7')
+  assert.equal(sourceGroup('198.51.100.7'), '198.51.100.7')
+  const salt = Buffer.alloc(32, 7)
+  const a = hashSource(salt, '2001:db8:a:1::1')
+  const b = hashSource(salt, '2001:db8:a:2::1')
+  assert.notEqual(a.id, b.id, 'two /64s are two sources')
+  assert.equal(a.group, b.group, 'in one /48')
+  assert.notEqual(a.group, hashSource(salt, '2001:db8:b:1::1').group)
+  const v4 = hashSource(salt, '198.51.100.7')
+  assert.equal(v4.group, v4.id)
+  assert.notEqual(v4.id, hashSource(salt, '198.51.100.8').id)
+})
+
+test('SR follow-up: a flood spread over many IPv6 /64s of one /48 is one large source, over HTTPS and Protomux', async t => {
+  const small = { type: 'direct_invite' }
+  const invite = { type: 'group_invite', padding: 'x'.repeat(1000) }
+  assert.ok(envelopeBytes(small) * 9 > envelopeBytes(invite), 'the spread holds more than one invite')
+  for (const via of ['https', 'protomux']) {
+    const env = await startMailbox(t, { config: { maxRecent: 10 } })
+    const friend = await v1Deposit(env, via, '198.51.100.7', invite)
+    assert.equal(friend.ok, true)
+    // Nine /64s of one /48, each holding less than one honest invite, fill
+    // the bookkeeping.
+    for (let i = 1; i <= 9; i++) assert.equal((await v1Deposit(env, via, '2001:db8:1:' + i + '::1', small)).ok, true)
+    // The /48 is the largest source: a tenth /64 can't push the friend out.
+    assert.equal((await v1Deposit(env, via, '2001:db8:1:ff::1', small)).ok, false, via)
+    // Anyone smaller than the /48 pushes it out instead.
+    const late = await v1Deposit(env, via, '203.0.113.5', invite)
+    assert.equal(late.ok, true, via)
+    assert.equal(env.mailbox.store.list(friend.to).entries.length, 1, 'the friend\'s invite stays')
+    assert.equal(env.mailbox.store.list(late.to).entries.length, 1)
+    assert.equal(env.mailbox.store.stats().evicted, 1)
+  }
+})
+
+/** A v1 deposit as a phone makes it, over HTTPS (from `host` as the terminator saw it) or Protomux. */
+async function v1Deposit (env, via, host, invite) {
+  const sender = hcrypto.keyPair()
+  const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  if (via === 'https') {
+    const res = await env.post('/put', { recipient: to, envelope: phone.encryptInvite(invite, sender, to) }, { source: host })
+    return { to, ok: res.status === 200 }
+  }
+  const dht = env.network.dht(sender, { host })
+  try {
+    await phone.throughDht(dht, sender, env.keyPair.publicKey, null, req => phone.putInvite(req, sender, to, invite))
+    return { to, ok: true }
+  } catch (_) {
+    return { to, ok: false }
+  }
+}
 
 /** A phone's Protomux put, from `host`, as the shipped v1 client sends it. */
 function phonePut (env, host, invite = { type: 'direct_invite' }) {
@@ -333,13 +428,16 @@ test('M7 (b3) the daily sweep removes entries and dedupe records 30 days after d
   s.putV3(a, box(), 'x')
   const { id } = s.putV3(b, box(), 'x')
   s.ackV3(b, [id])
-  assert.equal(s.stats().files, 2, 'an acked box keeps its dedupe record')
+  assert.deepEqual([s.stats().files, s.stats().dedupe], [1, 1], 'an acked box keeps its dedupe record, in the log')
   s.clock.offset += 29 * DAY
-  assert.deepEqual(await s.sweep(), { files: 2, removed: 0 })
+  assert.deepEqual(await s.sweep(), { files: 1, removed: 0 })
+  assert.equal(s.stats().dedupe, 1)
   s.clock.offset += DAY + 1000
-  assert.deepEqual(await s.sweep(), { files: 2, removed: 2 })
+  assert.deepEqual(await s.sweep(), { files: 1, removed: 1 })
   assert.equal(s.total, 0)
   assert.deepEqual(fs.readdirSync(path.join(s.directory, 'v3')), [])
+  assert.equal(s.stats().dedupe, 0)
+  assert.equal(fs.existsSync(path.join(s.directory, 'acked-v3')), false)
   assert.equal(s.recent.size, 0)
   assert.equal(s.bySource.size, 0)
 })
@@ -556,6 +654,71 @@ test('SR: the nonce table outlives what the HTTP limits let through', () => {
   const { resolve } = require('../../server/mailbox/config')
   assert.ok(nonceTableSize(resolve({}), 10 * 60 * 1000) >= 10 * (600 + 12000))
   assert.ok(nonceTableSize(resolve({ maxV3RequestsPerMinute: 60000 }), 10 * 60 * 1000) >= 10 * 60600)
+})
+
+test('SR follow-up: acked entries\' dedupe records stay out of the disk budget, so depositing to keys one owns and acking can\'t fill a share; dedupe still holds, across a restart', async t => {
+  const s = store(t, { v1DiskBudgetBytes: 4 * BLOCK, v3DiskBudgetBytes: 4 * BLOCK, maxDedupe: 50 })
+  const v1Put = (into, to, envelope = phone.encryptInvite({ type: 'direct_invite' }, hcrypto.keyPair(), to)) => {
+    into.put(to, envelope, null, 'someone')
+    return envelope
+  }
+  // Each pair used to leave a file holding one dedupe record, charged a
+  // whole block that nothing could evict: four pairs filled each share.
+  for (let i = 0; i < 100; i++) {
+    const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+    v1Put(s, to)
+    assert.equal(s.ack(to, s.list(to).entries.map(e => e.id)), 1)
+    const t3 = tag()
+    assert.equal(s.ackV3(t3, [s.putV3(t3, box(), 'someone').id]), 1)
+  }
+  assert.deepEqual([s.stats().diskBytesV1, s.stats().diskBytesV3], [0, 0], 'nothing is charged')
+  assert.equal(s.stats().dedupe, 100, 'each kind keeps its cap')
+  assert.equal(s.stats().dedupeDropped, 100, 'the earliest acked went first')
+  const friend = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  v1Put(s, friend)
+  assert.equal(s.list(friend).entries.length, 1, 'a phone\'s invite gets in')
+  const web = tag()
+  s.putV3(web, box(), 'nym-exit')
+  assert.equal(count(s, web), 1, 'a web invite gets in')
+  assert.equal(s.stats().evicted, 0)
+
+  // A retry or a replay of an acked deposit is still a duplicate, also
+  // after a restart, and nothing is stored or delivered again.
+  const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  const envelope = v1Put(s, to)
+  s.ack(to, s.list(to).entries.map(e => e.id))
+  const t3 = tag()
+  const b = box()
+  s.ackV3(t3, [s.putV3(t3, b, 'nym-exit').id])
+  v1Put(s, to, envelope)
+  assert.equal(s.list(to).entries.length, 0)
+  assert.equal(s.putV3(t3, b, 'nym-exit').duplicate, true)
+  const again = new MailboxStore({ directory: s.directory, now: () => Date.now() + s.clock.offset, maxDedupe: 50 })
+  v1Put(again, to, envelope)
+  assert.equal(again.list(to).entries.length, 0)
+  assert.equal(again.putV3(t3, b, 'nym-exit').duplicate, true)
+  assert.equal(again.stats().dedupe, 100)
+  // The records age out with their entries, from the disk too.
+  s.clock.offset += 30 * DAY + 1000
+  again.prune()
+  assert.equal(again.stats().dedupe, 0)
+  assert.deepEqual(['acked-v1', 'acked-v3'].filter(f => fs.existsSync(path.join(s.directory, f))), [])
+})
+
+test('SR follow-up: a deploy that still sets the single INVITE_MAILBOX_DISK_BUDGET gets it split, never the defaults; set beside the new ones, startup fails', () => {
+  const { fromEnv, resolve, DEFAULTS } = require('../../server/mailbox/config')
+  const budgets = env => {
+    const c = resolve(fromEnv(env))
+    return [c.v1DiskBudgetBytes, c.v3DiskBudgetBytes]
+  }
+  assert.deepEqual(budgets({}), [DEFAULTS.v1DiskBudgetBytes, DEFAULTS.v3DiskBudgetBytes])
+  assert.deepEqual(budgets({ INVITE_MAILBOX_DISK_BUDGET: '2gb' }), [500 * 1000 * 1000, 1500 * 1000 * 1000])
+  assert.deepEqual(budgets({ INVITE_MAILBOX_V1_DISK_BUDGET: '100mb' }), [100 * 1000 * 1000, DEFAULTS.v3DiskBudgetBytes])
+  assert.throws(() => budgets({ INVITE_MAILBOX_DISK_BUDGET: '1gb', INVITE_MAILBOX_V3_DISK_BUDGET: '750mb' }), /INVITE_MAILBOX_DISK_BUDGET/)
+  assert.throws(() => budgets({ INVITE_MAILBOX_DISK_BUDGET: '0' }), /invalid disk budget/)
+  // The same for a caller passing options, as tests and wrappers do.
+  const c = resolve({ diskBudgetBytes: 8 * BLOCK })
+  assert.deepEqual([c.v1DiskBudgetBytes, c.v3DiskBudgetBytes], [2 * BLOCK, 6 * BLOCK])
 })
 
 test('SR (b3): a write cut short leaves no file that outlives the 30 days', async t => {
