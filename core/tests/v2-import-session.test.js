@@ -302,6 +302,22 @@ test('link-join: a link whose deposit fails holds up no other link, and waits be
   await until(() => tries === 2, { what: 'the retry after the wait' })
 })
 
+test('ended: an entry or invite still in flight when it ends is not kept', async t => {
+  const env = session(t)
+  const group = othersGroup()
+  await env.s.start()
+  await env.s.end()
+  // A drain or a live invite that was already under way when end() ran.
+  await env.s._onMailbox({ invite: group.invite(env.self), senderKeyHex: group.creatorHex })
+  await env.s._onInvite(group.invite(env.self), group.creatorHex)
+  assert.deepEqual((await env.kv.get('v2-import/session')).data.invites, [])
+  // ... and nothing leaks into the next ended record.
+  const other = session(t)
+  await other.s.start()
+  await other.s.end()
+  assert.deepEqual((await other.kv.get('v2-import/session')).data.invites, [])
+})
+
 test('the constructor refuses what it can\'t run safely', () => {
   const base = { identity: crypto.keyPair(), kv: { get () {}, put () {} }, relay: { links: () => null }, http: { request () {} }, importer () {}, recovery: {} }
   assert.throws(() => new ImportSession({ ...base, relay: {} }), /relay.links/)

@@ -157,7 +157,7 @@ class ImportWindow {
     } else if (s.endedAt === null) {
       s.endedAt = Math.max(s.highWater, finite(this.now()) ? this.now() : 0)
       s.endReason = reason
-      s.data = { ...s.data, ...ENDED_DATA }
+      s.data = { ...s.data, ...endedData() }
     }
     await this.save()
     return this.state.endReason
@@ -178,12 +178,13 @@ class ImportWindow {
 // What an ended session drops from its record: secrets it no longer needs
 // (group ids, signed requests), the contacts it looked up, the cores it
 // would have fetched, and the name it asked to join with. Only the dates and
-// the reason stay.
-const ENDED_DATA = Object.freeze({ contacts: [], links: [], groups: [], cores: [], seen: {}, invites: [], name: null })
+// the reason stay. A new object each time: a shared one's arrays would be
+// written to by whatever still held them.
+const endedData = () => ({ contacts: [], links: [], groups: [], cores: [], seen: {}, invites: [], name: null })
 
 function corrupt (now, limitMs) {
   const t = finite(now) ? now : 0
-  return { v: VERSION, startedAt: t, endsAt: t + limitMs, highWater: t, runMs: 0, endedAt: t, endReason: 'corrupt', data: { ...ENDED_DATA } }
+  return { v: VERSION, startedAt: t, endsAt: t + limitMs, highWater: t, runMs: 0, endedAt: t, endReason: 'corrupt', data: endedData() }
 }
 
 module.exports = { ImportWindow, ImportSessionError, KEY, LIMIT_MS, CLOCK_TOLERANCE_MS, END_REASONS, DAY_MS }

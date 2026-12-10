@@ -76,7 +76,7 @@ const methods = {
         },
         onProgress: ({ done, total }) => this.emit('progress', { phase: 'cores', done, total })
       })
-      if (this._net !== net) return
+      if (this._net !== net || this.window.ended) return
       const done = new Set(batch.map(c => c.key))
       for (const [key, at] of Object.entries(this.data.seen)) if (this.now() - at >= this.options.rescanMs) delete this.data.seen[key]
       for (const key of done) this.data.seen[key] = this.now()

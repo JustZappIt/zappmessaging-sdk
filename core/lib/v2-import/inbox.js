@@ -61,6 +61,7 @@ const methods = {
 
   /** One mailbox entry; true when it is finished with (and may be acked). */
   async _onMailbox ({ invite, senderKeyHex }) {
+    if (this.window.ended) return false // a drain that was under way at the end
     if (!invite || typeof invite !== 'object') return true
     if (invite.type === 'group_join_result') {
       const answer = links.joinResult(invite, senderKeyHex, this.data.links, this.self)
@@ -89,6 +90,7 @@ const methods = {
 
   /** A group invite, from the mailbox or live: taken only as an admission through one of our links. */
   async _onInvite (invite, sender) {
+    if (this.window.ended) return false
     const admitted = links.admission(invite, sender, this.data.links, this.self)
     if (!admitted) {
       const from = (sender || '').toLowerCase()
