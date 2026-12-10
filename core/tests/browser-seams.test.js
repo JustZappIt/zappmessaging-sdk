@@ -430,3 +430,60 @@ test('path and fs stubs behave as hypercore-storage needs', async () => {
   assert.equal(stubFs.existsSync('x'), false)
   assert.deepEqual(stubFs.readdirSync('x'), [])
 })
+
+// ── blind-peer add-core RPC ─────────────────────────────────────────────────
+
+test('blind-peer wire: the add-core encodings match blind-peer-encodings, byte for byte', (t) => {
+  const cenc = require('compact-encoding')
+  const wire = require('../lib/browser/blind-peer-wire')
+  let upstream
+  try {
+    upstream = require(require.resolve('blind-peer-encodings', { paths: [nodePath.join(__dirname, '..', '..', 'server')] }))
+  } catch (_) {
+    return t.skip('server/node_modules not installed (cd server && npm ci)')
+  }
+  const k = () => { const b = b4a.alloc(32); native.randombytes_buf(b); return b }
+  const requests = [
+    { key: k(), referrer: null, priority: 0, announce: false },
+    { key: k(), referrer: k(), priority: 3, announce: true }
+  ]
+  for (const m of requests) {
+    const ours = cenc.encode(wire.AddCoreEncoding.requestEncoding, m)
+    assert.deepEqual(ours, cenc.encode(upstream.AddCoreEncoding.requestEncoding, m))
+    assert.deepEqual(cenc.decode(wire.AddCoreEncoding.requestEncoding, ours), cenc.decode(upstream.AddCoreEncoding.requestEncoding, ours))
+  }
+  const records = [
+    { key: k(), length: 3, bytesAllocated: 4096, updated: 1796861564627, active: 1796861564627, priority: 1, announce: false, referrer: null, blocksCleared: 0, bytesCleared: 0 },
+    { key: k(), length: 0, bytesAllocated: 0, updated: 1, active: 2, priority: 0, announce: true, referrer: k(), blocksCleared: 5, bytesCleared: 900 }
+  ]
+  for (const m of records) {
+    const ours = cenc.encode(wire.AddCoreEncoding.responseEncoding, m)
+    assert.deepEqual(ours, cenc.encode(upstream.AddCoreEncoding.responseEncoding, m))
+    assert.deepEqual(cenc.decode(wire.AddCoreEncoding.responseEncoding, ours), m)
+  }
+})
+
+test('blind-peer link: a refused add-core rejects with the reason (it is not dropped silently)', async (t) => {
+  const NoiseSecretStream = require('@hyperswarm/secret-stream')
+  const cenc = require('compact-encoding')
+  const ProtomuxRPC = require('protomux-rpc')
+  const { addCore, refusal } = require('../lib/browser/blind-peer-link')
+  const { FakeBlindPeer } = require('./helpers/v3-blind-peer')
+  const bp = new FakeBlindPeer()
+  t.after(() => bp.close())
+  const client = new NoiseSecretStream(true, null, { keyPair: require('hypercore-crypto').keyPair() })
+  const server = new NoiseSecretStream(false, null, { keyPair: bp.keyPair })
+  client.rawStream.pipe(server.rawStream).pipe(client.rawStream)
+  t.after(() => { client.destroy(); server.destroy() })
+  await Promise.all([client.opened, server.opened])
+  bp.serve(server) // as the DHT hands it over: after the handshake
+  const rpc = new ProtomuxRPC(client, { id: bp.keyPair.publicKey, valueEncoding: cenc.none })
+
+  const key = b4a.alloc(32, 7)
+  await assert.rejects(addCore(rpc, client, key), (err) => err.refused === 'no-hold' && /add-core refused: no-hold/.test(err.message))
+  assert.equal(bp.log.refused[0].reason, 'no hold')
+  assert.equal(refusal(Object.assign(new Error('REQUEST_ERROR'), { cause: new Error('add-core refused: host-cap') })), 'host-cap')
+  assert.equal(refusal(new Error('CHANNEL_CLOSED')), null)
+  client.destroy()
+  await assert.rejects(addCore(rpc, client, key), /link closed/)
+})

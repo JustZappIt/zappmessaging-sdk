@@ -191,20 +191,27 @@ class FakeBlindPeer {
   }
 
   /**
-   * Serve links that arrive over a DHT (as the real blind peer does): each
-   * connection replicates, and its '@blind-peer/cores' messages are add-cores.
+   * Serve links that arrive over a DHT, as the real blind peer does (M8):
+   * each connection replicates, and its `add-core` RPC requests are
+   * add-cores. A refusal goes back as 'add-core refused: no-hold'.
    */
   serve (conn) {
-    const BlindPeerMuxer = require('blind-peer-muxer')
+    const c = require('compact-encoding')
+    const ProtomuxRPC = require('protomux-rpc')
+    const { AddCoreEncoding } = require('../../lib/browser/blind-peer-wire')
     conn.on('error', () => {})
     this.store.replicate(conn)
     const link = { publicKey: b4a.toString(conn.remotePublicKey, 'hex'), cores: [] }
     this.links.push(link)
-    // eslint-disable-next-line no-new
-    new BlindPeerMuxer(conn, {
-      oncores: (msg) => {
-        for (const c of msg.cores) this._addCore(link, c.key, conn).catch(() => {})
+    const rpc = new ProtomuxRPC(conn, { id: this.keyPair.publicKey, valueEncoding: c.none })
+    rpc.respond('add-core', AddCoreEncoding, async (req) => {
+      try {
+        await this._addCore(link, req.key, conn)
+      } catch (err) {
+        throw new Error('add-core refused: no-hold')
       }
+      const core = this.cores.get(b4a.toString(req.key, 'hex'))
+      return { key: req.key, length: core.length, bytesAllocated: core.byteLength, updated: this.now(), active: this.now(), priority: 1, announce: false }
     })
   }
 
