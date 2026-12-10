@@ -85,6 +85,42 @@ test('fill test: a flood of fresh keys from one host never evicts a legitimate h
   assert.ok(cleared > 0, 'the flood paid for its own storage')
 })
 
+test('fill test through the relay: the relay\'s own traffic does not make its users\' held cores the largest writers', async t => {
+  const RELAY = '10.0.0.9'
+  const bp = await startRealBlindPeer(t, { api: { hostDailyBytes: 100 * 1000 * KB, hostCaps: { [RELAY]: 10 * 1000 * 1000 * KB } } })
+  // Earlier relay traffic, already delivered and purged: it still counts
+  // toward the relay's bytes for the day.
+  const earlier = await writerCore(t, 9, 100 * KB)
+  const e = token()
+  await bp.post('v3/blind/hold', await signed(bp, earlier.core, { tokens: [e] }))
+  await upload(bp, earlier.core, { host: RELAY })
+  await until(async () => (await blocksHeld(bp.blindPeer, earlier.core.key)).held.length === 9)
+  await bp.post('v3/blind/ack', ackOf(earlier.core, 9, e))
+  await until(async () => (await bp.blindPeer.db.getCoreRecord(earlier.core.key)) === null)
+
+  const legit = await writerCore(t, 4, 25 * KB)
+  await bp.post('v3/blind/hold', await signed(bp, legit.core, { tokens: [token()] }))
+  await upload(bp, legit.core, { host: RELAY })
+  await until(async () => (await blocksHeld(bp.blindPeer, legit.core.key)).held.length === 4)
+
+  // Storage pressure from a direct flood.
+  bp.blindPeer.maxBytes = 400 * KB
+  const flooder = phone(t, bp.network, bp.blindPeer, { host: '10.0.0.66' })
+  for (let i = 0; i < 6; i++) {
+    const core = flooder.store.get({ name: 'junk-' + i })
+    await core.ready()
+    await core.append([crypto.randomBytes(50 * KB), crypto.randomBytes(50 * KB)])
+    await flooder.register(core)
+  }
+  await until(async () => {
+    await bp.blindPeer.flush()
+    return bp.api.metrics().counters.evicted > 0 && bp.blindPeer.db.digest.bytesAllocated <= 400 * KB
+  }, 15000)
+  assert.equal(bp.api.metrics().counters.evictedHeld || 0, 0)
+  assert.deepEqual((await blocksHeld(bp.blindPeer, legit.core.key)).held, [0, 1, 2, 3], 'the held core is intact')
+  assert.ok(await bp.api.state.get('h', legit.key))
+})
+
 test('eviction of a held core leaves a stub, so its hold must be renewed', async t => {
   const bp = await startRealBlindPeer(t, { blindPeer: { maxBytes: 100 * KB } })
   const w = await writerCore(t, 4, 50 * KB)

@@ -364,10 +364,16 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
 
   // ---- eviction ------------------------------------------------------------
 
-  /** Largest recent writers first: bytes in the last day for the core plus for its host. */
+  /**
+   * Largest recent writers first: bytes in the last day for the core plus for
+   * its host. A host with its own cap (the connection relay) fronts many
+   * users, so its total says nothing about one writer and is left out: with
+   * it, every core that came through the relay would outrank any flood.
+   */
   function ranked () {
+    const hostScore = host => !host || host === 'unknown' || Object.prototype.hasOwnProperty.call(config.hostCaps, host) ? 0 : hostBytes.get(host)
     return coreBytes.ranked()
-      .map(({ key, bytes }) => ({ core: key, score: bytes + hostBytes.get(coreHost.get(key) || 'unknown') }))
+      .map(({ key, bytes }) => ({ core: key, score: bytes + hostScore(coreHost.get(key)) }))
       .sort((a, b) => b.score - a.score)
   }
 
