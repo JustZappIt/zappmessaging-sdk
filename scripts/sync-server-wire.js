@@ -8,7 +8,7 @@
  *   node scripts/sync-server-wire.js          copy
  *   node scripts/sync-server-wire.js --check  exit 1 if a copy has drifted
  *
- * core/tests/blind-api-wire.test.js runs the check on every `npm test`.
+ * core/tests/blind-api-units.test.js runs the check on every `npm test`.
  */
 
 const fs = require('fs')

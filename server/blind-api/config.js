@@ -36,7 +36,10 @@ const DEFAULTS = Object.freeze({
   maxHeldCores: 250000,
   maxStubs: 2000000,
   hostDailyBytes: 200 * MB,
-  // Hosts that front many users (the dht-relay, Nym exits): their own cap.
+  // Hosts that front many users (the web app's dht-relay): their own cap.
+  // Not Nym exits: web replication reaches the blind peer through the relay,
+  // so an exit's address here would only raise the cap for raw UDP tunnelled
+  // through a Nym IP-router exit.
   hostCaps: Object.freeze({}),
   maxRequestsPerMinute: 1200,
   holdsPerCorePerMinute: 20,
