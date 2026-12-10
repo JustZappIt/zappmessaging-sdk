@@ -87,6 +87,12 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
   // the relay could use the cap up with v2 records (newRecordBytes each) and
   // cut every web user's held cores off for a day.
   const capped = (host, kind) => !(kind === 'held' && ownCap(host)) && overCap(host)
+  // Such a host carries only web traffic, and the web registers held cores
+  // only (blind-peer-link.js, after a hold). A v2 registration through it is
+  // junk or a v3 core slipped in without a hold: v2 has no proof of work and
+  // no time limit before v2SweepFrom, and the relay's per-client caps allow
+  // ~86 GB a day each, so it is refused.
+  const relayedV2 = (host, kind) => kind === 'v2' && ownCap(host)
 
   async function withLock (fn) {
     while (!(await blindPeer.lock.lock())) {
@@ -195,6 +201,7 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     const kind = await classify(hex)
     if (capped(host, kind)) throw refuse('host-cap')
     if (kind === 'stub') throw refuse('no-hold')
+    if (relayedV2(host, kind)) throw refuse('no-hold')
     if (kind === 'held') {
       await prepareHeld(hex)
       metrics.inc('addHeld')
@@ -218,7 +225,7 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
       const kind = await classify(hex)
       if (capped(host, kind)) {
         metrics.inc('addRefused.host-cap') // the batch's own new records used up the cap
-      } else if (kind === 'stub') {
+      } else if (kind === 'stub' || relayedV2(host, kind)) {
         metrics.inc('addRefused.no-hold')
       } else if (kind === 'held') {
         await prepareHeld(hex)

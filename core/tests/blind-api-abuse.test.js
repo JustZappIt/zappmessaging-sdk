@@ -42,12 +42,15 @@ test('per-host byte cap: a host over its daily bytes is cut off and refused; oth
   await friend.register(dm)
   await mirrored(bp.blindPeer, dm)
 
-  // The relay (or a Nym exit) has its own, larger cap.
-  const relay = phone(t, bp.network, bp.blindPeer, { host: '10.0.0.99' })
-  const big = relay.store.get({ name: 'many-users' })
-  await big.append(Array.from({ length: 8 }, () => crypto.randomBytes(30 * KB)))
-  await relay.register(big)
-  await mirrored(bp.blindPeer, big)
+  // The relay has its own, larger cap, and carries held cores only.
+  const big = await writerCore(t, 8, 30 * KB)
+  await bp.post('v3/blind/hold', await signed(bp, big.core, { tokens: [token()] }))
+  await upload(bp, big.core, { host: '10.0.0.99' })
+  await until(async () => (await blocksHeld(bp.blindPeer, big.core.key)).held.length === 8)
+  const relay = await bp.connect({ keyPair: crypto.keyPair(), host: '10.0.0.99' })
+  const v2 = crypto.randomBytes(32)
+  await assert.rejects(relay.addCore(v2), e => /no-hold/.test(e.cause && e.cause.message))
+  assert.equal(await bp.blindPeer.db.getCoreRecord(v2), null, 'no v2 record through the relay')
 })
 
 test('fill test: a flood of fresh keys from one host never evicts a legitimate held core; the largest recent writers go first', async t => {
@@ -159,12 +162,12 @@ test('v2 path without a hold: each new record costs its host, so one host can\'t
 test('SR: v2 records through the relay can\'t use up its cap and cut off its users\' held cores', async t => {
   const RELAY = '10.0.0.9'
   const bp = await startRealBlindPeer(t, { api: { newRecordBytes: 64 * KB, hostDailyBytes: 256 * KB, hostCaps: { [RELAY]: 256 * KB } } })
-  // One relay client mints v2 records (tiny add-core messages) until the
-  // relay's cap is spent.
+  // One relay client tries to mint v2 records (tiny add-core messages) to
+  // spend the relay's cap: the web registers held cores only, so they are
+  // refused and cost the relay nothing.
   const attacker = await bp.connect({ keyPair: crypto.keyPair(), host: RELAY })
-  for (let i = 0; i < 4; i++) await attacker.addCore(crypto.randomBytes(32))
-  await assert.rejects(attacker.addCore(crypto.randomBytes(32)), e => /host-cap/.test(e.cause && e.cause.message))
-  assert.ok(bp.api.peer.hostBytes(RELAY) >= 256 * KB)
+  for (let i = 0; i < 5; i++) await assert.rejects(attacker.addCore(crypto.randomBytes(32)), e => /no-hold/.test(e.cause && e.cause.message))
+  assert.equal(bp.api.peer.hostBytes(RELAY), 0)
 
   // A web writer behind the same relay still gets its held core mirrored,
   // blocks and all, past the cap.
