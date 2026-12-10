@@ -22,6 +22,9 @@
  *   indexedDB  IDBFactory, defaults to globalThis.indexedDB.
  *   onerror    called with every storage error, including background ones;
  *              err.code === 'STORAGE_QUOTA_EXCEEDED' when the browser is full.
+ *   onprogress called while ready() decrypts the index, which takes seconds
+ *              for a large store: { phase: 'decrypt' | 'done', done, total }
+ *              (records), first with done 0, then every 4096, then 'done'.
  *   cacheBytes plaintext value cache size, default 8 MiB.
  *   locks      a Web Locks LockManager, defaults to navigator.locks. A second
  *              open of the same database fails with STORAGE_LOCKED while the
