@@ -14,6 +14,25 @@
 
 const b4a = require('b4a')
 const keys = require('hypercore-storage/lib/keys.js')
+const Replicator = require('hypercore/lib/replicator')
+
+/**
+ * Last resort for the race settleCore waits out (see there), hypercore
+ * 11.39.3's own fix backported: a replicator is destroyed before its core's
+ * storage closes, so after that a write that lands (settleCore's bound ran
+ * out, or a core was closed on a path that doesn't settle it) must not read
+ * the storage. The read would reject from a promise nobody handles, which
+ * crashes Node and Bare. Applies to every core in the process; does nothing
+ * where the method is gone (v3-close-inflight.test.js fails then).
+ */
+const resolveBlocksLocally = Replicator.prototype._resolveBlocksLocally
+if (typeof resolveBlocksLocally === 'function' && !resolveBlocksLocally.zappGuarded) {
+  const guarded = function () {
+    return this.destroyed ? Promise.resolve() : resolveBlocksLocally.call(this)
+  }
+  guarded.zappGuarded = true
+  Replicator.prototype._resolveBlocksLocally = guarded
+}
 
 /**
  * Delete one core's storage. Every session of the core must be closed first;
@@ -65,11 +84,12 @@ async function purgeStoredCore (store, discoveryKey) {
  * Hypercore 11.28 closes a core without waiting for a block it is still
  * verifying: the block is written, and then hypercore reads the closed
  * storage from a promise nobody handles ("RocksDB session is closed", an
- * unhandled rejection after close; later hypercore releases return early
- * once the replicator is destroyed). A batch holds the replication lock
- * while it is verified and the core's lock while it is written, so taking
- * each in turn waits out every batch already queued. Bounded, so a peer that
- * is still sending can't hold a close open.
+ * unhandled rejection after close; 11.39.3 returns early once the replicator
+ * is destroyed, and the guard above backports that). A batch that appends
+ * holds the replication lock while it is verified and the core's lock while
+ * it is written, so taking each in turn waits out every batch already
+ * queued. Bounded to four rounds, so a peer that is still sending can't hold
+ * a close open.
  */
 async function settleCore (core) {
   const rx = core && core.replicator && core.replicator._rxLock
