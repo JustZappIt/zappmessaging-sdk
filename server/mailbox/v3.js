@@ -38,7 +38,7 @@ const MAX_IDENTICAL_REQUESTS = 3
 // base64) always fits; over Nym (about 15 KiB/s) this is about 10 s.
 const MAX_LIST_BYTES = 160 * 1024
 
-const STATUS = { invalid: 400, quota: 429, daily: 429, 'recipient-full': 429, full: 503 }
+const STATUS = { invalid: 400, quota: 429, daily: 429, 'recipient-full': 429, full: 503, depositLimited: 429 }
 
 function decodeBox (value) {
   if (typeof value !== 'string' || value.length % 4 !== 0 || !BASE64.test(value)) {
@@ -81,12 +81,10 @@ class MailboxV3 {
       this.metrics.inc('v3.pow')
       throw new ApiError(403, err.message, { powBits: this.config.powBits })
     }
-    // Shared by every depositor, so charged only once the work is done.
-    if (!this.deposits.take('*')) {
-      this.metrics.inc('v3.depositLimited')
-      throw new ApiError(429, 'mailbox: rate limited')
-    }
-    const { id, duplicate } = this._store(() => this.store.putV3(body.to, box, source))
+    // Shared by every depositor, so charged only once the work is done, and
+    // only for a new box: the stamp binds the box, not the time, so one
+    // stamped deposit sent again and again would otherwise spend it all.
+    const { id, duplicate } = this._store(() => this.store.putV3(body.to, box, source, () => this.deposits.take('*')))
     this.metrics.inc(duplicate ? 'v3.duplicate' : 'v3.stored')
     return { ok: true, id }
   }

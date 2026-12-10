@@ -356,6 +356,26 @@ test('SR: a flood of junk can\'t 429 the web\'s deposits and reads; deposits sha
   assert.equal((await env.post('/v3/list', mb.createAuthRequest(bob, 'list'))).status, 200, 'reads are not charged')
 })
 
+test('SR: one stamped deposit sent again and again can\'t spend the deposit limit', async t => {
+  const env = await startMailbox(t, { config: { v3DepositsPerMinute: 3 } })
+  const bob = hcrypto.keyPair()
+  const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+  const body = async () => {
+    const sealed = mb.sealEnvelope(hcrypto.keyPair(), bob.publicKey, { t: 'dm', n: hcrypto.randomBytes(8).toString('hex') })
+    return { v: 3, to, box: sealed.toString('base64'), pow: await pow.stampDeposit(sealed, to, { bits: 4 }) }
+  }
+  // The stamp binds the box, not the time: one proof of work, replayed.
+  const replayed = await body()
+  const first = await env.post('/v3/put', replayed)
+  for (let i = 0; i < 5; i++) {
+    const again = await env.post('/v3/put', replayed)
+    assert.equal(again.status, 200)
+    assert.equal(again.json.id, first.json.id, 'answered as a retry')
+  }
+  assert.deepEqual([(await env.post('/v3/put', await body())).status, (await env.post('/v3/put', await body())).status], [200, 200])
+  assert.equal((await env.post('/v3/put', await body())).status, 429, 'new boxes still share the limit')
+})
+
 test('SR: the nonce table outlives what the HTTP limits let through', () => {
   const { nonceTableSize } = require('../../server/invite-mailbox')
   const { resolve } = require('../../server/mailbox/config')

@@ -27,7 +27,8 @@ const DEFAULTS = Object.freeze({
   // checked. Every web user shares the Nym exits, so a ceiling near honest
   // load would let one client 429 everyone (SR). Fairness is below.
   maxV3RequestsPerMinute: 12000,
-  // v3 deposits, charged after the proof of work: each writes a file.
+  // v3 deposits, charged after the proof of work and only for a new box:
+  // each writes a file.
   // Signed reads keep their per-identity limit only.
   v3DepositsPerMinute: 600,
   // The address a request came from, as the TLS terminator reports it. Used
