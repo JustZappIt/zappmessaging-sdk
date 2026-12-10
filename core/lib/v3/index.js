@@ -24,6 +24,8 @@ module.exports = {
   ...require('./session'),
   ...require('./core-sync'),
   ...require('./push-caps'),
+  ...require('./push-client'),
+  pushToken: require('./push-token'),
   ...require('./blind-peer-client'),
   ...require('./ack-queue'),
   ...require('./delivery'),
