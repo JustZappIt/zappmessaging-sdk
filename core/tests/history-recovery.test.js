@@ -230,6 +230,47 @@ test('a planted core whose last block is bigger than any v2 record is never fetc
   assert.ok(!fetched.includes(hex(big.key)), 'the oversized block was never requested')
 })
 
+test('SR L4: a contact\'s cores fetch no more than the byte budget, newest blocks first', async t => {
+  const bp = await startRealBlindPeer(t)
+  const m = crypto.keyPair()
+  const alice = phone(t, bp.network, bp.blindPeer)
+  const aHex = hex(alice.keyPair.publicKey)
+  const key = dmKey(alice.keyPair, hex(m.publicKey))
+  const msgs = Array.from({ length: 20 }, (_, i) => message(alice.keyPair, 'm' + i + ' ' + 'x'.repeat(2000)))
+  const dm = await dmCore(t, bp, alice, 'zapp-local-dm', key, msgs, { referrer: m.publicKey })
+  // A second core of hers, listed too: the budget is per contact, not per core.
+  const second = msgs.slice(0, 5).map(r => ({ ...r, id: r.id + '2' }))
+  const dm2 = await dmCore(t, bp, alice, 'zapp-local-dm-2', key, second, { referrer: m.publicKey })
+  const budget = 10 * 1024
+  const recovery = new HistoryRecovery({
+    identity: m,
+    call: seam(bp, []),
+    client: new BlindPeerClient(bp.transport()),
+    store: tempStore(t, 'zapp-m9-web-'),
+    options: { ...FAST, maxBytesPerContact: budget }
+  })
+  t.after(() => recovery.close())
+  const fetched = []
+  const get = recovery._get.bind(recovery)
+  recovery._get = async (core, index, opts) => {
+    const raw = await get(core, index, opts)
+    if (raw && opts && opts.wait === false) fetched.push(raw.byteLength)
+    return raw
+  }
+  const { got, fn } = collector()
+  const result = await recovery.recover({ contacts: [aHex], onRecords: fn })
+  const contents = got.get(aHex).map(r => r.content)
+  assert.ok(contents.length > 0 && contents.length < 20, 'imported ' + contents.length)
+  assert.ok(fetched.reduce((a, b) => a + b, 0) <= budget, 'fetched ' + fetched.reduce((a, b) => a + b, 0) + ' bytes')
+  assert.ok(result.counts.overBudget >= 1)
+  assert.equal(result.counts.matched, 2)
+  // What came of each core is its newest blocks.
+  for (const [core, written] of [[dm, msgs], [dm2, second]]) {
+    const ids = got.get(aHex).filter(r => r.core === hex(core.key)).map(r => r.id)
+    assert.deepEqual(ids, written.slice(written.length - ids.length).map(r => r.id))
+  }
+})
+
 test('a listed core the blind peer no longer serves is skipped within the probe timeout', async t => {
   const bp = await startRealBlindPeer(t)
   const m = crypto.keyPair()
