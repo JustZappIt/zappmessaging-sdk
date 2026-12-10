@@ -74,6 +74,16 @@ function sealEnvelope (identity, recipientPublicKey, payloadObject) {
   return box
 }
 
+/** True for an Ed25519 key that converts to X25519 (on the curve, not small or mixed order). */
+function isIdentityKey (publicKey) {
+  const curve = b4a.alloc(sodium.crypto_box_PUBLICKEYBYTES)
+  try {
+    return sodium.crypto_sign_ed25519_pk_to_curve25519(curve, publicKey) !== false
+  } catch (_) {
+    return false
+  }
+}
+
 /** Open a box addressed to `identity`. Returns { sender: hex, payload }. Throws. */
 function openEnvelope (identity, box) {
   requireIdentity(identity)
@@ -95,6 +105,12 @@ function openEnvelope (identity, box) {
   const sig = inner.subarray(33, 97)
   const payload = inner.subarray(97)
   if (b4a.equals(sender, identity.publicKey)) throw new Error('mailbox: from ourselves')
+  // A sender must be a key an identity can have: one that converts to X25519.
+  // Signatures also verify under keys that don't (libsodium takes mixed-order
+  // keys, the browser's sodium-javascript small-order ones), and every DM or
+  // reply with such a sender throws, which left the entry unacknowledged in
+  // the mailbox for good. A hundred of them filled it for 30 days.
+  if (!isIdentityKey(sender)) throw new Error('mailbox: sender is not an identity key')
   if (!sodium.crypto_sign_verify_detached(sig, depositBytes(identity.publicKey, payload), sender)) {
     throw new Error('mailbox: bad sender signature')
   }
