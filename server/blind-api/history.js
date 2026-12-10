@@ -24,9 +24,11 @@
  * - Never an announced core (trusted peers only).
  * - At most MAX_CORES (200). The referrer index is ordered by last update,
  *   so the listing takes the newest half and the oldest half. Anyone can
- *   register cores under someone else's referrer (rate limited, plan g); a
- *   flood of planted cores is newer than the history it tries to bury, so it
- *   can crowd out only the middle, and `truncated` says so.
+ *   register cores under someone else's referrer (rate limited, plan g). A
+ *   flood planted all at once crowds out only the middle, but 100 cores
+ *   planted early plus 100 kept newest (a block appended moves `updated`)
+ *   hide every real core; `truncated` is then set. The cap bounds the work,
+ *   not the attack: SR owns that trade.
  *
  * Bounded work per request: at most `historyScanLimit` index entries per
  * direction. Bounded memory: the nonce table and the per-identity limiter
