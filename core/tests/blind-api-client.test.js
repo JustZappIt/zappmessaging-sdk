@@ -21,6 +21,11 @@ async function setup (t) {
   const peer = (opts = {}) => h.createPeer({ blindPeer: bp.transport(), ...opts })
   const a = await peer()
   const b = await peer()
+  // Let both start-up catch-ups run before there is a conversation. Under
+  // load, setup can outlast the compressed start-up delay, and a catch-up
+  // that then finds the other peer not yet in its view rightly opens a
+  // blind-peer link before the test starts.
+  await Promise.all([a.started(), b.started()])
   const conv = await a.messenger.startDirect(b.hex)
   await b.messenger.drainMailbox()
   await a.messenger.drainMailbox()
@@ -38,6 +43,10 @@ test('real server: online peers never touch the blind peer', async t => {
   await until(() => bIn.length === 1, { what: 'message' })
   await until(() => a.messenger.deliveryState(sent.coreKey, sent.seq) === 'delivered', { what: 'delivered' })
   await new Promise(resolve => setTimeout(resolve, 2500))
+  // Nor does a catch-up (the app reopening, a push ping) with nobody absent:
+  // what the start-up catch-up, now run before the conversation, would check.
+  await until(() => a.messenger.view(conv).absent().length === 0 && b.messenger.view(conv).absent().length === 0, { what: 'both in view' })
+  await Promise.all([a.messenger.catchUp(), b.messenger.catchUp()])
   assert.equal(bp.requests.length, 0)
   assert.equal(bp.links.length, 0)
 })

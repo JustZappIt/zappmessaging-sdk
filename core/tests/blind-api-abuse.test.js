@@ -13,7 +13,7 @@ const crypto = require('hypercore-crypto')
 const hold = require('../lib/v3/hold')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { until, sleep } = require('./helpers/blind-peer-net')
-const { DAY, writerCore, signed, upload, phone, mirrored, blocksHeld, ackOf } = require('./helpers/blind-api-fixtures')
+const { DAY, writerCore, signed, upload, phone, mirrored, blocksHeld, ackOf, arrived } = require('./helpers/blind-api-fixtures')
 
 const token = () => crypto.randomBytes(32)
 const KB = 1000
@@ -57,6 +57,7 @@ test('fill test: a flood of fresh keys from one host never evicts a legitimate h
   await bp.post('v3/blind/hold', await signed(bp, legit.core, { tokens: [a] }))
   await upload(bp, legit.core, { host: '10.0.0.7' })
   await until(async () => (await blocksHeld(bp.blindPeer, legit.core.key)).held.length === 4)
+  await arrived(bp, legit.key, 4)
 
   // A day later, the flood: fresh v2 cores and fresh held v3 cores.
   bp.clock.offset += 2 * DAY

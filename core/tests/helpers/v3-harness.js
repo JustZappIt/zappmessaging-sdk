@@ -27,6 +27,38 @@ const FAST = Object.freeze({
   ackDelay: () => 50 + Math.floor(Math.random() * 400)
 })
 
+/**
+ * Real timers that know which timeouts are still pending: `pending()`
+ * resolves once every timeout pending at the call has run or been cleared.
+ */
+function trackedTimers () {
+  const live = new Map() // handle -> { done, settle }
+  return {
+    setTimeout (fn, ms, ...args) {
+      let settle
+      const done = new Promise(resolve => { settle = resolve })
+      const handle = setTimeout(() => {
+        live.delete(handle)
+        try { fn(...args) } finally { settle() }
+      }, ms)
+      live.set(handle, { done, settle })
+      return handle
+    },
+    clearTimeout (handle) {
+      clearTimeout(handle)
+      const entry = live.get(handle)
+      if (!entry) return
+      live.delete(handle)
+      entry.settle()
+    },
+    setInterval,
+    clearInterval,
+    pending () {
+      return Promise.all([...live.values()].map(entry => entry.done))
+    }
+  }
+}
+
 async function createHarness ({ size = 3, blindPeer = false } = {}) {
   const testnet = await createTestnet(size)
   const cleanups = []
@@ -45,6 +77,7 @@ async function createHarness ({ size = 3, blindPeer = false } = {}) {
     const store = new Corestore(dir)
     const dht = testnet.createNode()
     const identity = opts.identity || crypto.keyPair()
+    const timers = opts.timers || trackedTimers()
     const messenger = new Messenger({
       identity,
       store,
@@ -52,7 +85,7 @@ async function createHarness ({ size = 3, blindPeer = false } = {}) {
       createSwarm: opts.createSwarm || sharedDhtSwarmFactory(dht),
       mailbox: opts.mailbox === undefined ? server.transport() : opts.mailbox,
       now: opts.now,
-      timers: opts.timers,
+      timers,
       hooks: opts.hooks,
       push: opts.push,
       blindPeer: opts.blindPeer === undefined ? (blind ? blind.transport() : null) : opts.blindPeer,
@@ -77,6 +110,10 @@ async function createHarness ({ size = 3, blindPeer = false } = {}) {
     }
     cleanups.push(() => peer.stop())
     await messenger.ready()
+    // The timeouts ready() set; for a new peer, delivery's resume and the
+    // start-up catch-up.
+    const startup = timers.pending ? timers.pending() : Promise.resolve()
+    peer.started = () => startup
     return peer
   }
 
