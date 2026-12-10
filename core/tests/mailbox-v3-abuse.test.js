@@ -85,6 +85,20 @@ test('M7 (g) after a restart nothing stored is "recent", so a flood can evict no
   assert.throws(() => again.putV3(tag(), box(), 'someone'), /is full/)
 })
 
+test('M7 (g) an entry older than 24 h is never evicted, even before the sweep forgets it', async t => {
+  const s = store(t, { diskBudgetBytes: 2 * BLOCK })
+  const old = tag()
+  s.putV3(old, box(), 'flooder')
+  s.clock.offset += DAY + 1000
+  s.putV3(tag(), box(), 'flooder')
+  // Full. A newcomer may push out only the flooder's entry from today.
+  const late = tag()
+  s.putV3(late, box(), 'newcomer')
+  assert.throws(() => s.putV3(tag(), box(), 'another'), /is full/)
+  assert.equal(count(s, old), 1)
+  assert.equal(count(s, late), 1)
+})
+
 test('M7 (g) a full mailbox: one flooder can\'t keep others out, nor push them out', async t => {
   const s = store(t, { maxPerRecipient: 10 })
   const victim = tag()

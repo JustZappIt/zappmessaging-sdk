@@ -245,7 +245,7 @@ class MailboxStore {
   _makeRoomInBox (key, entries, bytes, source, fits) {
     const held = new Map()
     for (const e of entries) {
-      const r = this.recent.get(e.id)
+      const r = this._fresh(e.id)
       if (r) held.set(r.source, (held.get(r.source) || 0) + r.bytes)
     }
     const mine = (held.get(source) || 0) + bytes
@@ -254,7 +254,7 @@ class MailboxStore {
       let top = null
       for (const [s, b] of held) if (s !== source && b > mine && (!top || b > held.get(top))) top = s
       if (!top) return
-      const victim = list.filter(e => this.recent.get(e.id)?.source === top).pop()
+      const victim = list.filter(e => this._fresh(e.id)?.source === top).pop()
       if (!victim) { held.delete(top); continue }
       held.set(top, held.get(top) - this.recent.get(victim.id).bytes)
       this._evict(victim.id)
@@ -287,7 +287,7 @@ class MailboxStore {
 
   /** @returns {string|null} the mailbox it came from, if it was recent */
   _evict (id) {
-    const r = this.recent.get(id)
+    const r = this._fresh(id)
     if (!r) return null
     this._forget(id)
     const { entries, gone } = this._read(r.key)
@@ -310,6 +310,12 @@ class MailboxStore {
 
   _forget (id) {
     this.recent.delete(id)
+  }
+
+  /** The bookkeeping of an entry deposited in the last 24 h, else null. */
+  _fresh (id) {
+    const r = this.recent.get(id)
+    return r && r.at >= this.now() - RECENT_MS ? r : null
   }
 
   /** Recent-deposit bookkeeping older than 24 h goes; stacks lose stale ids. */
