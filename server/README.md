@@ -60,7 +60,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_API_POW_BITS` | `18` | Proof-of-work zero bits per MiB of declared budget |
 | `BLIND_API_V2_SWEEP_FROM` | off | ISO date or epoch ms when v2 per-block aging starts; set to the later of W17 + 30 days and deploy + 30 days |
 | `BLIND_API_HOST_DAILY_BYTES` | `200mb` | Bytes one remote address may upload in 24 hours |
-| `BLIND_API_HOST_CAPS` | none | Per-address overrides, `ip=size,…`, for addresses that front many users: the web app's dht-relay (and the connection relay, if relayed connections reach the blind peer from its address). Never Nym exits: web replication arrives through the dht-relay, so an exit here only lifts the cap for UDP tunnelled through a Nym IP-router exit |
+| `BLIND_API_HOST_CAPS` | none | Per-address overrides, `ip=size,…`, for addresses that front many users: the web app's dht-relay (and the connection relay, if relayed connections reach the blind peer from its address). Never Nym exits: web replication arrives through the dht-relay, so an exit here only lifts the cap for UDP tunnelled through a Nym IP-router exit. Such an address's cap counts and refuses v2 records and blocks only: held cores behind it are bounded by their holds' budgets and proof of work, so v2 junk can't cut its users off |
 | `BLIND_API_MAX_HELD_CORES` | `250000` | v3 holds at once (503 past it) |
 | `BLIND_API_MAX_RPM` | `1200` | Aggregate API request ceiling |
 | `BLIND_API_HISTORY_RPM` | `10` | Signed history-listing requests per identity per minute |

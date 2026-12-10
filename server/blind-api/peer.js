@@ -77,8 +77,16 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
   const hooked = new WeakSet()
   let closed = false
 
-  const capFor = host => Object.prototype.hasOwnProperty.call(config.hostCaps, host) ? config.hostCaps[host] : config.hostDailyBytes
+  const ownCap = host => Object.prototype.hasOwnProperty.call(config.hostCaps, host)
+  const capFor = host => ownCap(host) ? config.hostCaps[host] : config.hostDailyBytes
   const overCap = host => hostBytes.get(host) >= capFor(host)
+  // A host with its own cap fronts many users (the dht-relay), so its cap is
+  // shared by everyone behind it. Held cores are paid for with a signed hold
+  // and proof of work per MB, and bounded by their budgets; they neither
+  // count against such a cap nor are refused by it. Otherwise anyone behind
+  // the relay could use the cap up with v2 records (newRecordBytes each) and
+  // cut every web user's held cores off for a day.
+  const capped = (host, kind) => !(kind === 'held' && ownCap(host)) && overCap(host)
 
   async function withLock (fn) {
     while (!(await blindPeer.lock.lock())) {
@@ -182,9 +190,10 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
 
   async function gatedAddCore (stream, record) {
     const host = hostOf(stream)
-    if (overCap(host)) throw refuse('host-cap')
+    if (overCap(host) && !ownCap(host)) throw refuse('host-cap')
     const hex = hexOf(record.key)
     const kind = await classify(hex)
+    if (capped(host, kind)) throw refuse('host-cap')
     if (kind === 'stub') throw refuse('no-hold')
     if (kind === 'held') {
       await prepareHeld(hex)
@@ -200,14 +209,14 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
 
   async function gatedAddCores (stream, request) {
     const host = hostOf(stream)
-    if (overCap(host)) throw refuse('host-cap')
+    if (overCap(host) && !ownCap(host)) throw refuse('host-cap')
     const heldCores = []
     const v2Cores = []
     const stripped = []
     for (const core of request.cores || []) {
       const hex = hexOf(core.key)
       const kind = await classify(hex)
-      if (overCap(host)) {
+      if (capped(host, kind)) {
         metrics.inc('addRefused.host-cap') // the batch's own new records used up the cap
       } else if (kind === 'stub') {
         metrics.inc('addRefused.no-hold')
@@ -249,11 +258,11 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     growth.add(hex, index + 1)
     coreBytes.add(hex, byteLength)
     coreHost.set(hex, host)
-    if (hostBytes.add(host, byteLength) > capFor(host)) {
+    const entry = held.get(hex)
+    if (!(entry && ownCap(host)) && hostBytes.add(host, byteLength) > capFor(host)) {
       metrics.inc('hostCapDrops')
       if (from && from.stream && !from.stream.destroying) from.stream.destroy()
     }
-    const entry = held.get(hex)
     // A core within its budget needs no per-block check.
     if (!entry || tracker.core.byteLength <= entry.budget) return
     endOf(tracker.core, index).then(end => {

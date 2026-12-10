@@ -156,6 +156,31 @@ test('v2 path without a hold: each new record costs its host, so one host can\'t
   assert.equal(bp.api.peer.hostBytes('10.0.0.6'), 64 * KB)
 })
 
+test('SR: v2 records through the relay can\'t use up its cap and cut off its users\' held cores', async t => {
+  const RELAY = '10.0.0.9'
+  const bp = await startRealBlindPeer(t, { api: { newRecordBytes: 64 * KB, hostDailyBytes: 256 * KB, hostCaps: { [RELAY]: 256 * KB } } })
+  // One relay client mints v2 records (tiny add-core messages) until the
+  // relay's cap is spent.
+  const attacker = await bp.connect({ keyPair: crypto.keyPair(), host: RELAY })
+  for (let i = 0; i < 4; i++) await attacker.addCore(crypto.randomBytes(32))
+  await assert.rejects(attacker.addCore(crypto.randomBytes(32)), e => /host-cap/.test(e.cause && e.cause.message))
+  assert.ok(bp.api.peer.hostBytes(RELAY) >= 256 * KB)
+
+  // A web writer behind the same relay still gets its held core mirrored,
+  // blocks and all, past the cap.
+  const legit = await writerCore(t, 4, 100 * KB)
+  await bp.post('v3/blind/hold', await signed(bp, legit.core, { tokens: [token()] }))
+  await upload(bp, legit.core, { host: RELAY })
+  await until(async () => (await blocksHeld(bp.blindPeer, legit.core.key)).held.length === 4)
+  assert.equal(bp.api.metrics().counters.hostCapDrops || 0, 0, 'no relay stream was cut')
+  // A direct host keeps its cap on held cores too.
+  const direct = await writerCore(t, 1)
+  await bp.post('v3/blind/hold', await signed(bp, direct.core, { tokens: [token()] }))
+  const flood = await bp.connect({ keyPair: crypto.keyPair(), host: '10.0.0.66' })
+  for (let i = 0; i < 4; i++) await flood.addCore(crypto.randomBytes(32)).catch(() => {})
+  await assert.rejects(upload(bp, direct.core, { host: '10.0.0.66' }), e => /host-cap/.test(e.cause && e.cause.message))
+})
+
 test('planted history: new records under a victim referrer are rate limited per session key and per referrer, and still mirrored', async t => {
   const bp = await startRealBlindPeer(t, { api: { referrerAddsPerKeyPerHour: 3, referrerAddsPerReferrerPerHour: 5 } })
   const victim = crypto.keyPair().publicKey
