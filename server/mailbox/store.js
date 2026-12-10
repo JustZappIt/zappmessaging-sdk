@@ -79,6 +79,7 @@ class MailboxStore {
     this.directory = directory
     this.config = resolve(opts)
     this.now = opts.now || (() => Date.now())
+    this.maxRecent = opts.maxRecent || MAX_RECENT
     // Kept as fields: older callers and tests read them.
     this.maxPerRecipient = this.config.maxPerRecipient
     this.maxPerSender = this.config.maxPerSender
@@ -106,8 +107,12 @@ class MailboxStore {
   // ── v1 (phones) ──────────────────────────────────────────────────────────
 
   /**
-   * File a verified v1 envelope. `verify` is the v1 envelope check; it runs
-   * here so the recipient key is validated before anything else.
+   * File a v1 envelope after checking its signature (mailbox/v1.js). The
+   * recipient key is checked first, so a bad one never reaches a path.
+   * @param {string} recipient identity, hex
+   * @param {string} envelope
+   * @param {string|null} expectedSender the Noise connection's key, if any
+   * @param {string|null} [source] hashed address; null for a trusted local caller
    * @returns {string} the verified sender
    */
   put (recipient, envelope, expectedSender, source = null) {
@@ -300,7 +305,7 @@ class MailboxStore {
     let stack = this.bySource.get(source)
     if (!stack) this.bySource.set(source, (stack = []))
     stack.push(id)
-    while (this.recent.size > MAX_RECENT) this._forget(this.recent.keys().next().value)
+    while (this.recent.size > this.maxRecent) this._forget(this.recent.keys().next().value)
   }
 
   _forget (id) {

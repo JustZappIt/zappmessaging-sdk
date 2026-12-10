@@ -1,0 +1,295 @@
+'use strict'
+
+/**
+ * M7, plan (g) and (b3): the mailbox under abuse. One flooder can fill
+ * neither a victim's mailbox nor the disk; the disk budget evicts the
+ * largest recent depositors' newest entries, never older mail; deposits per
+ * source per day are capped; the daily sweep removes entries and their
+ * dedupe records 30 days after deposit; state survives a restart; memory is
+ * bounded; malformed input never takes the server down; logs carry nothing
+ * identifying.
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('fs')
+const os = require('os')
+const net = require('net')
+const path = require('path')
+const b4a = require('b4a')
+const hcrypto = require('hypercore-crypto')
+const mb = require('../lib/v3/mailbox')
+const pow = require('../lib/v3/pow')
+const kdf = require('../lib/v3/kdf')
+const { MailboxStore, BLOCK } = require('../../server/mailbox/store')
+const { NonceTable } = require('../../server/mailbox/nonces')
+const { DAY } = require('../../server/mailbox/config')
+const { startMailbox, ORIGIN } = require('./helpers/mailbox-server')
+
+const tag = () => b4a.toString(hcrypto.randomBytes(32), 'hex')
+const box = (n = 300) => hcrypto.randomBytes(n)
+
+function store (t, opts = {}) {
+  const directory = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'zapp-mailbox-abuse-')), 'mailbox')
+  t.after(() => fs.rmSync(path.dirname(directory), { recursive: true, force: true }))
+  const clock = { offset: 0 }
+  const s = new MailboxStore({ directory, now: () => Date.now() + clock.offset, ...opts })
+  s.clock = clock
+  return s
+}
+
+const count = (s, t) => s.listV3(t, 1 << 20).entries.length
+
+test('M7 (g) flood: a source spraying many recipients never evicts others\' mail; it fills only what it can push itself out of', async t => {
+  // Room for 30 one-block files.
+  const s = store(t, { diskBudgetBytes: 30 * BLOCK })
+  const victims = []
+  for (let i = 0; i < 5; i++) {
+    const v = tag()
+    s.putV3(v, box(), 'legit-' + i)
+    victims.push(v)
+  }
+  // The flood: one source, a new recipient each time, until it is refused.
+  let stored = 0
+  let refused = 0
+  for (let i = 0; i < 100; i++) {
+    try {
+      s.putV3(tag(), box(), 'flooder')
+      stored++
+    } catch (err) {
+      assert.equal(err.code, 'full')
+      refused++
+    }
+  }
+  assert.equal(stored, 25, 'it fills the free space')
+  assert.equal(refused, 75, 'then the largest depositor can only be refused')
+  for (const v of victims) assert.equal(count(s, v), 1, 'every earlier entry survives')
+  assert.ok(s.total <= 30 * BLOCK)
+
+  // A newcomer still gets in: the flooder's newest entry makes room.
+  const late = tag()
+  s.putV3(late, box(), 'newcomer')
+  assert.equal(count(s, late), 1)
+  assert.equal(s.stats().evicted, 1)
+  // And the flooder can't push the newcomer (or anyone smaller) out.
+  assert.throws(() => s.putV3(tag(), box(), 'flooder'), /is full/)
+  assert.equal(count(s, late), 1)
+  for (const v of victims) assert.equal(count(s, v), 1)
+})
+
+test('M7 (g) after a restart nothing stored is "recent", so a flood can evict none of it', async t => {
+  const s = store(t, { diskBudgetBytes: 4 * BLOCK })
+  for (let i = 0; i < 4; i++) s.putV3(tag(), box(), 'flooder')
+  const again = new MailboxStore({ directory: s.directory, diskBudgetBytes: 4 * BLOCK })
+  assert.equal(again.total, 4 * BLOCK, 'the disk charge is rebuilt from file sizes')
+  assert.throws(() => again.putV3(tag(), box(), 'someone'), /is full/)
+})
+
+test('M7 (g) a full mailbox: one flooder can\'t keep others out, nor push them out', async t => {
+  const s = store(t, { maxPerRecipient: 10 })
+  const victim = tag()
+  for (let i = 0; i < 10; i++) s.putV3(victim, box(), 'flooder')
+  assert.throws(() => s.putV3(victim, box(), 'flooder'), /recipient is full/)
+
+  const legit = s.putV3(victim, box(), 'friend')
+  const ids = () => s.listV3(victim, 1 << 20).entries.map(e => e.id)
+  assert.ok(ids().includes(legit.id), 'a different depositor gets in, at the flooder\'s expense')
+  assert.equal(ids().length, 10)
+  assert.throws(() => s.putV3(victim, box(), 'flooder'), /recipient is full/, 'and the flooder can\'t take the place back')
+  assert.ok(ids().includes(legit.id))
+
+  // The byte cap works the same way: ten full group invites fill 1 MiB.
+  const roomy = store(t)
+  const big = tag()
+  for (let i = 0; i < 10; i++) roomy.putV3(big, box(mb.MAX_BOX_BYTES), 'flooder')
+  assert.throws(() => roomy.putV3(big, box(mb.MAX_BOX_BYTES), 'flooder'), /byte quota/)
+  const invite = roomy.putV3(big, box(mb.MAX_BOX_BYTES), 'friend')
+  const listed = roomy.listV3(big, 1 << 30).entries
+  assert.equal(listed.length, 10)
+  assert.ok(listed.some(e => e.id === invite.id))
+})
+
+test('M7 (g) deposits per source per day are capped per mailbox; others are unaffected; it refills', async t => {
+  const env = await startMailbox(t, { config: { dailyDepositsPerRecipient: 3 } })
+  const alice = hcrypto.keyPair()
+  const bob = hcrypto.keyPair()
+  const send = (source) => {
+    const sealed = mb.sealEnvelope(alice, bob.publicKey, { t: 'dm' })
+    const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+    return pow.stampDeposit(sealed, to, { bits: 4 }).then(stamp => env.post('/v3/put', { v: 3, to, box: sealed.toString('base64'), pow: stamp }, { source, origin: ORIGIN }))
+  }
+  for (let i = 0; i < 3; i++) assert.equal((await send('198.51.100.1')).status, 200)
+  const capped = await send('198.51.100.1')
+  assert.equal(capped.status, 429)
+  assert.equal(capped.headers.get('retry-after'), '3600')
+  assert.match(capped.json.error, /daily/)
+  // Only the address the terminator saw counts: a client-supplied prefix doesn't.
+  assert.equal((await send('10.0.0.9, 198.51.100.1')).status, 429)
+  assert.equal((await send('198.51.100.2')).status, 200)
+  env.clock.offset += DAY
+  assert.equal((await send('198.51.100.1')).status, 200)
+})
+
+test('M7 (b3) the daily sweep removes entries and dedupe records 30 days after deposit, on disk, unread', async t => {
+  const s = store(t)
+  const a = tag()
+  const b = tag()
+  s.putV3(a, box(), 'x')
+  const { id } = s.putV3(b, box(), 'x')
+  s.ackV3(b, [id])
+  assert.equal(s.stats().files, 2, 'an acked box keeps its dedupe record')
+  s.clock.offset += 29 * DAY
+  assert.deepEqual(await s.sweep(), { files: 2, removed: 0 })
+  s.clock.offset += DAY + 1000
+  assert.deepEqual(await s.sweep(), { files: 2, removed: 2 })
+  assert.equal(s.total, 0)
+  assert.deepEqual(fs.readdirSync(path.join(s.directory, 'v3')), [])
+  assert.equal(s.recent.size, 0)
+  assert.equal(s.bySource.size, 0)
+})
+
+test('M7 (b3) the sweep runs at start and then on its timer', async t => {
+  const env = await startMailbox(t)
+  env.mailbox.store.putV3(tag(), box(), 'x')
+  await env.mailbox.close()
+  const { attachInviteMailbox } = require('../../server/invite-mailbox')
+  const EventEmitter = require('events')
+  const lines = []
+  const m = attachInviteMailbox({ swarm: new EventEmitter() }, {
+    directory: env.dir,
+    sweepIntervalMs: 100,
+    now: () => Date.now() + 31 * DAY,
+    log: l => lines.push(l)
+  })
+  await new Promise(resolve => setTimeout(resolve, 350))
+  await m.close()
+  const sweeps = lines.filter(l => l.startsWith('invite mailbox sweep'))
+  assert.ok(sweeps.length >= 2, 'at start, then on the timer: ' + sweeps.length)
+  assert.equal(JSON.parse(sweeps[0].slice('invite mailbox sweep '.length)).removed, 1)
+  assert.equal(m.store.total, 0)
+})
+
+test('M7 restart: entries, dedupe records and the disk charge survive', async t => {
+  const env = await startMailbox(t)
+  const alice = hcrypto.keyPair()
+  const bob = hcrypto.keyPair()
+  const sealed = mb.sealEnvelope(alice, bob.publicKey, { t: 'dm' })
+  const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+  const body = { v: 3, to, box: sealed.toString('base64'), pow: await pow.stampDeposit(sealed, to, { bits: 4 }) }
+  const first = await env.post('/v3/put', body)
+  const kept = mb.sealEnvelope(alice, bob.publicKey, { t: 'kept' })
+  await env.post('/v3/put', { v: 3, to, box: kept.toString('base64'), pow: await pow.stampDeposit(kept, to, { bits: 4 }) })
+  await env.post('/v3/ack', mb.createAuthRequest(bob, 'ack', [first.json.id]))
+  const total = env.mailbox.store.total
+
+  await env.restart()
+  assert.equal(env.mailbox.store.total, total)
+  const listed = await env.post('/v3/list', mb.createAuthRequest(bob, 'list'))
+  assert.equal(listed.json.entries.length, 1)
+  assert.deepEqual(mb.openEnvelope(bob, Buffer.from(listed.json.entries[0].box, 'base64')).payload, { t: 'kept' })
+  const retry = await env.post('/v3/put', body)
+  assert.equal(retry.json.id, first.json.id)
+  assert.equal((await env.post('/v3/list', mb.createAuthRequest(bob, 'list'))).json.entries.length, 1, 'the acked one stays gone')
+})
+
+test('M7 bounded memory: the recent index, the nonce table and the per-key limiters stay under their caps', async t => {
+  const s = store(t, { maxRecent: 50 })
+  for (let i = 0; i < 300; i++) s.putV3(tag(), box(40), 'src-' + (i % 7))
+  assert.ok(s.recent.size <= 50)
+  await s.sweep()
+  assert.ok([...s.bySource.values()].reduce((n, st) => n + st.length, 0) <= 50, 'stacks drop stale ids at the sweep')
+
+  const nonces = new NonceTable({ maxAgeMs: 60000, max: 100 })
+  for (let i = 0; i < 1000; i++) nonces.use('k' + i)
+  assert.ok(nonces.size <= 100)
+  assert.ok(s.daily.size <= s.daily.maxKeys)
+})
+
+test('M7 a damaged store file reads as empty and never blocks new mail', async t => {
+  const s = store(t)
+  const a = tag()
+  s.putV3(a, box(), 'x')
+  const file = path.join(s.directory, 'v3', a + '.json')
+  for (const junk of ['{', '{"a":1}', '[1,null,{"id":5}]', '[{"id":"x","createdAt":"now","box":7}]']) {
+    fs.writeFileSync(file, junk)
+    assert.deepEqual(s.listV3(a, 1 << 20).entries, [])
+    assert.doesNotThrow(() => s.putV3(a, box(), 'x'))
+    assert.equal(count(s, a), 1)
+  }
+})
+
+/** A small seeded PRNG, so a failing fuzz case can be replayed. */
+function prng (seed) {
+  return () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    return seed / 0x7fffffff
+  }
+}
+
+function junk (rand, depth = 0) {
+  const pick = Math.floor(rand() * 10)
+  if (depth > 3 || pick < 4) {
+    return [null, true, -1, 1e308, 2 ** 53 + 2, '', 'x'.repeat(Math.floor(rand() * 3000)), 'ab'.repeat(16), 'ab'.repeat(32), '=='][Math.floor(rand() * 10)]
+  }
+  if (pick < 7) return Array.from({ length: Math.floor(rand() * 5) }, () => junk(rand, depth + 1))
+  const out = {}
+  for (const key of ['v', 'to', 'box', 'pow', 'action', 'identity', 'ts', 'nonce', 'ids', 'sig', 'recipient', 'envelope', 'timestamp', 'signature', '__proto__', 'constructor']) {
+    if (rand() < 0.5) out[key] = junk(rand, depth + 1)
+  }
+  if (rand() < 0.3) out.v = [1, 3][Math.floor(rand() * 2)]
+  if (rand() < 0.3) out.pow = { v: 1, bits: Math.floor(rand() * 40), nonces: junk(rand, depth + 1) }
+  return out
+}
+
+test('M7 fuzz: malformed input on every route is answered, never a 500, and the server keeps working', async t => {
+  const env = await startMailbox(t, { config: { maxHttpRequestsPerMinute: 100000 } })
+  const rand = prng(7)
+  const routes = ['/v3/put', '/v3/list', '/v3/ack', '/put', '/list', '/ack']
+  const seen = new Set()
+  for (let i = 0; i < 600; i++) {
+    const route = routes[i % routes.length]
+    const raw = rand() < 0.15 ? String.fromCharCode(...Array.from({ length: 40 }, () => Math.floor(rand() * 256))) : JSON.stringify(junk(rand))
+    const res = await env.post(route, null, { raw, origin: rand() < 0.5 ? ORIGIN : undefined })
+    seen.add(res.status)
+    assert.ok([400, 403, 413].includes(res.status), route + ' ' + raw.slice(0, 120) + ' → ' + res.status)
+  }
+  // Garbage below HTTP, and a body that stops halfway.
+  const { port } = new URL(env.base)
+  for (const payload of ['GARBAGE\r\n\r\n', 'POST /v3/put HTTP/1.1\r\nhost: x\r\ncontent-length: 900\r\n\r\n{"v":3,']) {
+    await new Promise(resolve => {
+      const socket = net.connect(Number(port), '127.0.0.1', () => socket.end(payload))
+      socket.on('error', resolve)
+      socket.on('close', resolve)
+      socket.resume()
+    })
+  }
+  assert.equal(env.mailbox.metrics().counters['http.500'] || 0, 0)
+  const alice = hcrypto.keyPair()
+  const bob = hcrypto.keyPair()
+  const sealed = mb.sealEnvelope(alice, bob.publicKey, { t: 'dm' })
+  const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+  const ok = await env.post('/v3/put', { v: 3, to, box: sealed.toString('base64'), pow: await pow.stampDeposit(sealed, to, { bits: 4 }) })
+  assert.equal(ok.status, 200, 'still serving after ' + [...seen].join(','))
+})
+
+test('M7 logs and disk carry no address, recipient, identity or body', async t => {
+  const env = await startMailbox(t)
+  const alice = hcrypto.keyPair()
+  const bob = hcrypto.keyPair()
+  const ip = '203.0.113.77'
+  const sealed = mb.sealEnvelope(alice, bob.publicKey, { t: 'dm' })
+  const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+  await env.post('/v3/put', { v: 3, to, box: sealed.toString('base64'), pow: await pow.stampDeposit(sealed, to, { bits: 4 }) }, { source: ip })
+  await env.post('/v3/list', mb.createAuthRequest(bob, 'list'), { source: ip })
+  await env.post('/v3/put', { v: 3, to: 'zz' }, { source: ip })
+  env.mailbox.logMetrics()
+  await env.mailbox.sweep()
+  assert.ok(env.lines.length >= 2)
+  const text = env.lines.join('\n')
+  for (const secret of [ip, to, b4a.toString(bob.publicKey, 'hex'), b4a.toString(alice.publicKey, 'hex'), sealed.toString('base64').slice(0, 24)]) {
+    assert.ok(!text.includes(secret), 'a log line carries ' + secret)
+  }
+  const files = fs.readdirSync(path.join(env.dir, 'v3')).map(f => fs.readFileSync(path.join(env.dir, 'v3', f), 'utf8')).join('')
+  assert.ok(!files.includes(ip) && !files.includes('source'), 'nothing about the depositor is written')
+  assert.ok(!files.includes(b4a.toString(alice.publicKey, 'hex')) && !files.includes(b4a.toString(bob.publicKey, 'hex')))
+})
