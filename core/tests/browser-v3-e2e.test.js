@@ -104,6 +104,9 @@ async function setup (t, { blindPeer = false } = {}) {
       relay: { links },
       http: { request: transport.request },
       blindPeer: relay.blindPeer ? { publicKey: b4a.from(relay.blindPeer.publicKey, 'hex'), stamp } : null,
+      // Deposits are stamped by default (M7); the fake mailbox doesn't
+      // check, so the timed tests here don't pay for real work.
+      mailbox: { powBits: 1 },
       sessions: { max },
       now,
       options: FAST

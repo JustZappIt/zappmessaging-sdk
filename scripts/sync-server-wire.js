@@ -14,7 +14,7 @@
 const fs = require('fs')
 const path = require('path')
 
-const FILES = ['kdf.js', 'ack-tokens.js', 'hold.js', 'pow.js']
+const FILES = ['kdf.js', 'ack-tokens.js', 'hold.js', 'pow.js', 'mailbox.js']
 const FROM = path.join(__dirname, '..', 'core', 'lib', 'v3')
 const TO = path.join(__dirname, '..', 'server', 'blind-api', 'wire')
 

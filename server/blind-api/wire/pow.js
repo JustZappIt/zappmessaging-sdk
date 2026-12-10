@@ -20,12 +20,28 @@
  * what makes filling the blind peer with junk cores expensive. The client is
  * the hold.js `stamp` seam (BlindPeerClient); the server is M8
  * (server/blind-api), which uses this same file.
+ *
+ * A sealed mailbox deposit (M7, plan g) is stamped the same way, under its
+ * own prefix, over the deposit itself rather than a core:
+ *
+ *   key   = BLAKE2b-256(to(32) ‖ box)
+ *   units = ceil(box bytes / DEPOSIT_UNIT)        1 to 3 (32 KiB each, 96 KiB max)
+ *   h_i   = BLAKE2b-256("zapp-mailbox-pow:v1" ‖ key(32) ‖ uint32BE(units)
+ *                       ‖ uint32BE(i) ‖ nonce_i(8))
+ *
+ * Binding `to` and the box means one stamp buys one deposit to one mailbox:
+ * it can't be sprayed to many recipients. The same stamp on the same bytes
+ * is a retry, which the mailbox answers idempotently. DEPOSIT_BITS is twice
+ * a hold unit's work: about 0.5-1 s per unit in a browser by M8's estimate
+ * (0.3 s in Node with sodium-native; UNVERIFIED in browsers until W8
+ * measures), so a DM invite costs about 1 s and a full group invite 2-3 s.
  */
 
 const sodium = require('sodium-universal')
 const b4a = require('b4a')
-const { writeUintBE, toKey } = require('./kdf')
+const { writeUintBE, toKey, hash } = require('./kdf')
 const { BUDGET_UNIT, MAX_BUDGET } = require('./hold')
+const { MAX_BOX_BYTES } = require('./mailbox')
 
 const VERSION = 1
 const PREFIX = b4a.from('zapp-hold-pow:v1')
@@ -37,6 +53,9 @@ const NONCE_BYTES = 8
 const MAX_UNITS = Math.ceil(MAX_BUDGET / BUDGET_UNIT)
 const HEX_NONCE = /^[0-9a-f]{16}$/
 const YIELD_EVERY = 16384
+const DEPOSIT_PREFIX = b4a.from('zapp-mailbox-pow:v1')
+const DEPOSIT_UNIT = 32 * 1024
+const DEPOSIT_BITS = 19
 
 function unitsFor (budget) {
   if (!Number.isSafeInteger(budget) || budget < 0 || budget > MAX_BUDGET) throw new Error('pow: bad budget')
@@ -57,12 +76,12 @@ function leadingZeroBits (hash) {
 }
 
 /** The bytes hashed for unit `i`, with the nonce left at the end. */
-function unitInput (coreKey, units, i) {
-  const input = b4a.alloc(PREFIX.byteLength + 32 + 4 + 4 + NONCE_BYTES)
-  input.set(PREFIX, 0)
-  input.set(toKey(coreKey, 'core key'), PREFIX.byteLength)
-  writeUintBE(input, units, PREFIX.byteLength + 32, 4)
-  writeUintBE(input, i, PREFIX.byteLength + 36, 4)
+function unitInput (coreKey, units, i, prefix = PREFIX) {
+  const input = b4a.alloc(prefix.byteLength + 32 + 4 + 4 + NONCE_BYTES)
+  input.set(prefix, 0)
+  input.set(toKey(coreKey, 'core key'), prefix.byteLength)
+  writeUintBE(input, units, prefix.byteLength + 32, 4)
+  writeUintBE(input, i, prefix.byteLength + 36, 4)
   return input
 }
 
@@ -70,6 +89,37 @@ function unitBits (input, nonce, out) {
   input.set(nonce, input.byteLength - NONCE_BYTES)
   sodium.crypto_generichash(out, input)
   return leadingZeroBits(out)
+}
+
+async function work (key, units, bits, prefix) {
+  if (!Number.isInteger(bits) || bits < 0 || bits > MAX_BITS) throw new Error('pow: bad bits')
+  const out = b4a.alloc(32)
+  const nonce = b4a.alloc(NONCE_BYTES)
+  const nonces = []
+  let tries = 0
+  for (let i = 0; i < units; i++) {
+    const input = unitInput(key, units, i, prefix)
+    sodium.randombytes_buf(nonce)
+    while (unitBits(input, nonce, out) < bits) {
+      sodium.sodium_increment(nonce)
+      if (++tries % YIELD_EVERY === 0) await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    nonces.push(b4a.toString(nonce, 'hex'))
+  }
+  return { v: VERSION, bits, nonces }
+}
+
+function check (pow, key, units, bits, prefix) {
+  if (!pow || typeof pow !== 'object' || pow.v !== VERSION) throw new Error('pow: missing')
+  if (!Number.isInteger(pow.bits) || pow.bits < bits || pow.bits > MAX_BITS) throw new Error('pow: too weak')
+  if (!Array.isArray(pow.nonces) || pow.nonces.length !== units) throw new Error('pow: wrong unit count')
+  const out = b4a.alloc(32)
+  for (let i = 0; i < units; i++) {
+    const hex = pow.nonces[i]
+    if (typeof hex !== 'string' || !HEX_NONCE.test(hex)) throw new Error('pow: bad nonce')
+    if (unitBits(unitInput(key, units, i, prefix), b4a.from(hex, 'hex'), out) < pow.bits) throw new Error('pow: invalid')
+  }
+  return units
 }
 
 /**
@@ -81,21 +131,7 @@ function unitBits (input, nonce, out) {
 async function stampHold ({ core, budget }, { bits = DEFAULT_BITS } = {}) {
   if (!Number.isInteger(bits) || bits < 0 || bits > MAX_BITS) throw new Error('pow: bad bits')
   const coreKey = typeof core === 'string' ? b4a.from(core, 'hex') : core
-  const units = unitsFor(budget)
-  const out = b4a.alloc(32)
-  const nonce = b4a.alloc(NONCE_BYTES)
-  const nonces = []
-  let tries = 0
-  for (let i = 0; i < units; i++) {
-    const input = unitInput(coreKey, units, i)
-    sodium.randombytes_buf(nonce)
-    while (unitBits(input, nonce, out) < bits) {
-      sodium.sodium_increment(nonce)
-      if (++tries % YIELD_EVERY === 0) await new Promise(resolve => setTimeout(resolve, 0))
-    }
-    nonces.push(b4a.toString(nonce, 'hex'))
-  }
-  return { v: VERSION, bits, nonces }
+  return work(coreKey, unitsFor(budget), bits, PREFIX)
 }
 
 /**
@@ -105,18 +141,51 @@ async function stampHold ({ core, budget }, { bits = DEFAULT_BITS } = {}) {
  * @param {{ core: string, budget: number, bits: number }} need
  */
 function verifyHoldStamp (pow, { core, budget, bits }) {
-  if (!pow || typeof pow !== 'object' || pow.v !== VERSION) throw new Error('pow: missing')
-  if (!Number.isInteger(pow.bits) || pow.bits < bits || pow.bits > MAX_BITS) throw new Error('pow: too weak')
-  const units = unitsFor(budget)
-  if (!Array.isArray(pow.nonces) || pow.nonces.length !== units) throw new Error('pow: wrong unit count')
-  const coreKey = b4a.from(core, 'hex')
-  const out = b4a.alloc(32)
-  for (let i = 0; i < units; i++) {
-    const hex = pow.nonces[i]
-    if (typeof hex !== 'string' || !HEX_NONCE.test(hex)) throw new Error('pow: bad nonce')
-    if (unitBits(unitInput(coreKey, units, i), b4a.from(hex, 'hex'), out) < pow.bits) throw new Error('pow: invalid')
-  }
-  return units
+  return check(pow, b4a.from(core, 'hex'), unitsFor(budget), bits, PREFIX)
 }
 
-module.exports = { VERSION, DEFAULT_BITS, MAX_BITS, MAX_UNITS, unitsFor, leadingZeroBits, stampHold, verifyHoldStamp }
+/** Units of work for a sealed deposit of `bytes`. */
+function depositUnits (bytes) {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_BOX_BYTES) throw new Error('pow: bad deposit size')
+  return Math.ceil(bytes / DEPOSIT_UNIT)
+}
+
+function depositKey (to, box) {
+  if (!b4a.isBuffer(box)) throw new Error('pow: box must be bytes')
+  return hash([toKey(typeof to === 'string' ? b4a.from(to, 'hex') : to, 'mailbox tag'), box])
+}
+
+/**
+ * Stamp a sealed mailbox deposit (client side): the SealedMailbox `stamp`
+ * seam, `stamp(box, to)`.
+ * @param {Buffer} box the sealed box, as deposited
+ * @param {string|Buffer} to the recipient tag it is filed under
+ * @param {{ bits?: number }} [opts]
+ */
+async function stampDeposit (box, to, { bits = DEPOSIT_BITS } = {}) {
+  return work(depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX)
+}
+
+/**
+ * Check a deposit's stamp (server side, M7). Throws unless `pow` covers this
+ * box filed under this tag with at least `bits` zero bits per unit.
+ */
+function verifyDepositStamp (pow, { to, box, bits }) {
+  return check(pow, depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX)
+}
+
+module.exports = {
+  VERSION,
+  DEFAULT_BITS,
+  MAX_BITS,
+  MAX_UNITS,
+  DEPOSIT_BITS,
+  DEPOSIT_UNIT,
+  unitsFor,
+  leadingZeroBits,
+  stampHold,
+  verifyHoldStamp,
+  depositUnits,
+  stampDeposit,
+  verifyDepositStamp
+}

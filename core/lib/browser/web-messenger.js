@@ -22,7 +22,9 @@
  * - DHT/swarm: relaySwarmFactory over `relay.links`, a new link source per
  *   session (relay-swarm.js).
  * - HTTP: mailbox and blind-peer calls through `http.request`, route-classed
- *   (http.js).
+ *   (http.js). Mailbox deposits are stamped with pow.js stampDeposit at
+ *   `mailbox.powBits` (M7's server refuses them unstamped) unless W8 passes
+ *   its own `mailbox.stamp` (e.g. one that runs in another worker).
  * - blind peer: hold/ack over HTTP, links over their own relay connections
  *   (blind-peer-link.js); `blindPeer.links` defaults to `relay.links`.
  * - crypto and randomness: sodium-universal resolves to lib/browser/sodium.js
@@ -43,6 +45,7 @@ const { IdbKV } = require('./idb-kv')
 const { relaySwarmFactory } = require('./relay-swarm')
 const { relayBlindPeer } = require('./blind-peer-link')
 const { corePost } = require('./http')
+const { stampDeposit } = require('../v3/pow')
 
 const DEFAULT_DB = 'zapp-chat'
 
@@ -104,7 +107,7 @@ function createWebMessenger (opts = {}) {
         store: this.store,
         kv: this.kv,
         createSwarm: relaySwarmFactory({ links: relay.links, timers: t, startDelay: relay.startDelay }),
-        mailbox: { post, stamp: mailbox.stamp },
+        mailbox: { post, stamp: mailbox.stamp || ((box, to) => stampDeposit(box, to, { bits: mailbox.powBits })) },
         blindPeer: blind,
         push,
         hooks,
