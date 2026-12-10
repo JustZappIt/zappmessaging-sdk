@@ -57,8 +57,11 @@ function valid (cps) {
 
 /**
  * Growth seen on the replication path, buffered in memory and written in
- * batches: a block download must not cost a disk write. The buffer holds at
- * most one entry per core and is flushed when it gets large.
+ * batches: a block download must not cost a disk write. The buffer keeps
+ * checkpoints per core with note(), so a batch dates blocks as writing each
+ * arrival at once would: a block never takes the time of an earlier event,
+ * such as a late download event for a block already recorded. It is flushed
+ * when it holds too many cores.
  */
 class GrowthBuffer {
   constructor ({ state, mutex, now, intervalMs, max, maxPending = 10000 }) {
@@ -67,18 +70,18 @@ class GrowthBuffer {
     this.now = now
     this.opts = { intervalMs, max }
     this.maxPending = maxPending
-    this.pending = new Map() // core hex -> { length, at }
+    this.pending = new Map() // core hex -> checkpoints not yet written
     this.flushing = null
   }
 
   /** Blocks of `core` below `length` have arrived now. */
   add (core, length) {
-    const entry = this.pending.get(core)
-    if (entry) {
-      entry.length = Math.max(entry.length, length)
+    const cps = this.pending.get(core)
+    if (cps) {
+      note(cps, length, this.now(), this.opts)
       return
     }
-    this.pending.set(core, { length, at: this.now() })
+    this.pending.set(core, [[length, this.now()]])
     if (this.pending.size >= this.maxPending) this.flush().catch(() => {})
   }
 
@@ -97,12 +100,14 @@ class GrowthBuffer {
   }
 
   async _write (batch) {
-    for (const [core, { length, at }] of batch) {
+    for (const [core, cps] of batch) {
       if (this.state.closed) return
       await this.mutex.run(core, async () => {
         const entry = (await this.state.get('a', core)) || { cp: [] }
         if (!valid(entry.cp)) entry.cp = []
-        if (note(entry.cp, length, at, this.opts)) await this.state.put('a', core, entry)
+        let changed = false
+        for (const [length, at] of cps) changed = note(entry.cp, length, at, this.opts) || changed
+        if (changed) await this.state.put('a', core, entry)
       })
     }
   }

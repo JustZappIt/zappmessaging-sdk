@@ -14,7 +14,7 @@ const { BUDGET_UNIT, MAX_BUDGET } = require('../lib/v3/hold')
 const { drifted } = require('../../scripts/sync-server-wire')
 const config = require('../../server/blind-api/config')
 const { KeyedLimiter, ByteMeter, KeyedMutex } = require('../../server/blind-api/limits')
-const { note, agedLength, dropAged, valid } = require('../../server/blind-api/arrivals')
+const { note, agedLength, dropAged, valid, GrowthBuffer } = require('../../server/blind-api/arrivals')
 
 const core = () => b4a.toString(crypto.randomBytes(32), 'hex')
 
@@ -136,4 +136,28 @@ test('arrival checkpoints: each block ages from its own arrival, coalesced and c
   assert.deepEqual(cps, [[9, 600]])
   assert.ok(valid(cps))
   for (const v of [null, {}, [[1]], [['a', 1]], [[1, 2, 3]], [[-1, 0]]]) assert.ok(!valid(v))
+})
+
+test('arrival buffer: blocks are dated as if each arrival were written at once', async () => {
+  let now = 0
+  const rows = new Map()
+  const state = {
+    closed: false,
+    get: async (prefix, key) => rows.get(prefix + key) || null,
+    put: async (prefix, key, value) => { rows.set(prefix + key, structuredClone(value)) }
+  }
+  const growth = new GrowthBuffer({ state, mutex: new KeyedMutex(), now: () => now, intervalMs: 100, max: 10 })
+  const c = core()
+  // Block 1's download event comes before block 0's, and is flushed first.
+  growth.add(c, 2)
+  await growth.flush()
+  // Block 0's event lands late: nothing new, but it must not lend its time to
+  // blocks that arrive after it in the same batch.
+  growth.add(c, 1)
+  now = 1000
+  growth.add(c, 4)
+  now = 1050
+  growth.add(c, 5) // within the interval: coalesced, as note() does
+  await growth.flush()
+  assert.deepEqual(rows.get('a' + c).cp, [[2, 0], [5, 1000]])
 })
