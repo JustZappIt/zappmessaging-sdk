@@ -96,11 +96,11 @@ class CatchUp {
 
   /** Wait until we hold what the blind peer has of `core`. True if it served the core at all. */
   async _settle (core) {
-    const start = Date.now()
+    const start = this.m.now()
     let peer = null
     while (!this.closed && !core.closing) {
       peer = this.client.peerOf(core)
-      const waited = Date.now() - start
+      const waited = this.m.now() - start
       if (!peer && waited >= this.appearMs) return false
       if (peer && core.contiguousLength >= peer.remoteLength && peer.remoteLength <= core.length) {
         return peer.remoteLength > 0 || peer.remoteContiguousLength > 0

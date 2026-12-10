@@ -221,3 +221,24 @@ test('while a recipient stays away: no fresh link every linger period, and no ne
   assert.equal(h.blind.log.holds.length, holds, 'the accepted hold is not re-sent')
   assert.equal(a2.messenger.deliveryState(sent.coreKey, sent.seq), 'sent')
 })
+
+test('a blind-peer link that is lost before the blocks arrive is opened again (a browser relay link can drop)', async (t) => {
+  const h = await createHarness({ blindPeer: true })
+  t.after(() => h.teardown())
+  const { a, b, conv } = await dmPair(h)
+  await b.stop()
+  a.messenger.view(conv).now = () => Date.now() + 31 * 1000
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  // The first link drops as soon as it opens, as when the relay link under it goes.
+  const connect = h.blind.connect.bind(h.blind)
+  let drops = 1
+  h.blind.connect = async (keyPair) => {
+    const link = await connect(keyPair)
+    if (drops-- > 0) link.stream.destroy()
+    return link
+  }
+  const sent = await a.messenger.send(conv, { text: 'over a new link' })
+  await until(() => a.messenger.deliveryState(sent.coreKey, sent.seq) === 'sent', { what: 'Sent over a second link' })
+  assert.ok(h.blind.links.length >= 2, 'a fresh link replaced the lost one')
+  assert.equal(await h.blind.storedBlocks(sent.coreKey), 1)
+})

@@ -1,0 +1,153 @@
+'use strict'
+
+/**
+ * The v3 messenger wired to its browser seams, for W8's chat worker:
+ *
+ *   const web = createWebMessenger({
+ *     identity,                                   // the chat key pair (from the wallet worker)
+ *     storage: { key, name?, indexedDB?, locks?, onerror? },
+ *     relay: { links: () => new RelayConnection({ url, route, open, onChange }) },
+ *     http: { request: (req) => transport.request(req) },
+ *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp: the hold PoW (M8 pow.js)
+ *     sessions: { max: 4 }                        // conversations online at once
+ *   })
+ *   await web.open({ onprogress })                // lazily, when chats are first needed
+ *   await web.messenger.online.open(conversationId)
+ *
+ * Seams and what fills them in a browser:
+ * - storage: the Corestore on M6's IdbStorage, plus the messenger's key-value
+ *   state in a second sealed database (idb-kv.js). Nothing is opened until
+ *   open(), which reports progress: decrypting a large store's index takes
+ *   seconds (plan n).
+ * - DHT/swarm: relaySwarmFactory over `relay.links`, a new link source per
+ *   session (relay-swarm.js).
+ * - HTTP: mailbox and blind-peer calls through `http.request`, route-classed
+ *   (http.js).
+ * - blind peer: hold/ack over HTTP, links over their own relay connections
+ *   (blind-peer-link.js); `blindPeer.links` defaults to `relay.links`.
+ * - crypto and randomness: sodium-universal resolves to lib/browser/sodium.js
+ *   in the bundle; this checks for a CSPRNG up front.
+ * - timers, clock, random: `timers`, `now`, `random`, passed to every part.
+ *
+ * Sessions are active-only (online.js): none start until the app brings a
+ * conversation online, and at most `sessions.max` are online at once.
+ */
+
+const Corestore = require('corestore')
+const sodium = require('sodium-universal')
+const IdbStorage = require('../idb-storage')
+const retention = require('../idb-storage/retention')
+const { Messenger } = require('../v3/messenger')
+const { DEFAULT_MAX_ONLINE } = require('../v3/online')
+const { IdbKV } = require('./idb-kv')
+const { relaySwarmFactory } = require('./relay-swarm')
+const { relayBlindPeer } = require('./blind-peer-link')
+const { corePost } = require('./http')
+
+const DEFAULT_DB = 'zapp-chat'
+
+function requireRandom () {
+  if (typeof sodium.requireRandom === 'function') sodium.requireRandom()
+  else if (!globalThis.crypto || typeof globalThis.crypto.getRandomValues !== 'function') {
+    throw new Error('No secure random number generator in this context')
+  }
+}
+
+function createWebMessenger (opts = {}) {
+  const {
+    identity, storage = {}, relay = {}, http = {}, blindPeer = null, mailbox = {}, push = {},
+    sessions = {}, timers, now = Date.now, random, hooks, acceptInvite, options = {}
+  } = opts
+  if (!storage.key) throw new Error('createWebMessenger: storage.key is required')
+  if (typeof relay.links !== 'function') throw new Error('createWebMessenger: relay.links() is required')
+  if (typeof http.request !== 'function') throw new Error('createWebMessenger: http.request() is required')
+  requireRandom()
+
+  const name = storage.name || DEFAULT_DB
+  // Ends HTTP calls still queued at close: W7 holds a call that waits for
+  // the private route until Nym is back or the person says Yes, and the
+  // messenger's close waits for delivery's pending hold.
+  const calls = new AbortController()
+  const post = corePost(http.request, { signal: calls.signal })
+  const base = { key: storage.key, indexedDB: storage.indexedDB, locks: storage.locks, onerror: storage.onerror }
+
+  const web = {
+    messenger: null,
+    store: null,
+    kv: null,
+    opened: false,
+    _opening: null,
+
+    /** Open storage and start the messenger. Resolves with the messenger. */
+    open ({ onprogress = null } = {}) {
+      if (!this._opening) this._opening = this._open(onprogress)
+      return this._opening
+    },
+
+    async _open (onprogress) {
+      const report = (stage) => (p) => {
+        if (typeof onprogress === 'function') onprogress({ stage, ...p })
+      }
+      this.kv = new IdbKV(name + '.kv', { ...base, onprogress: report('state') })
+      await this.kv.ready()
+      const backend = new IdbStorage(name, { ...base, onprogress: report('cores') })
+      await backend.ready()
+      this.store = new Corestore(backend)
+      await this.store.ready()
+
+      const t = timers || { setTimeout, clearTimeout, setInterval, clearInterval }
+      const blind = blindPeer
+        ? relayBlindPeer({ publicKey: blindPeer.publicKey, links: blindPeer.links || relay.links, post, stamp: blindPeer.stamp, timers: t })
+        : null
+      this.messenger = new Messenger({
+        identity,
+        store: this.store,
+        kv: this.kv,
+        createSwarm: relaySwarmFactory({ links: relay.links, timers: t, startDelay: relay.startDelay }),
+        mailbox: { post, stamp: mailbox.stamp },
+        blindPeer: blind,
+        push,
+        hooks,
+        now,
+        timers: t,
+        random,
+        acceptInvite,
+        options: { ...options, sessions: { activeOnly: true, max: sessions.max || DEFAULT_MAX_ONLINE } }
+      })
+      report('messenger')({ phase: 'start', done: 0, total: 0 })
+      await this.messenger.ready()
+      report('messenger')({ phase: 'done', done: 0, total: 0 })
+      this.opened = true
+      return this.messenger
+    },
+
+    /** Drop blocks [start, end) of a core and their records now (the caller's retention). */
+    clearBlocks (core, start, end) {
+      return retention.clearBlocks(this.store, core, start, end)
+    },
+
+    /** Delete one core's storage; every session of it must be closed first. */
+    purgeCore (discoveryKey) {
+      return retention.purgeCore(this.store, discoveryKey)
+    },
+
+    async close () {
+      calls.abort()
+      if (this._opening) await this._opening.catch(() => {})
+      if (this.messenger) await this.messenger.close()
+      if (this.store) await this.store.close()
+      if (this.kv) await this.kv.close()
+    },
+
+    /** Close and delete both databases (sign-out, or the user deleting chats). */
+    async purge () {
+      await this.close()
+      const factory = { indexedDB: storage.indexedDB }
+      await IdbStorage.purge(name, factory)
+      await IdbStorage.purge(name + '.kv', factory)
+    }
+  }
+  return web
+}
+
+module.exports = { createWebMessenger, DEFAULT_DB }

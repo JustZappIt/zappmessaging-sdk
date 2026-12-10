@@ -43,6 +43,8 @@ function ad (tag, id) {
   return out
 }
 
+const PROGRESS_EVERY = 4096
+
 class State {
   constructor (name, opts = {}) {
     if (typeof name !== 'string' || name.length === 0) throw new TypeError('IdbStorage needs a database name')
@@ -54,6 +56,7 @@ class State {
     this._encKey = keys.enc
     this._idKey = keys.id
     this._onerror = typeof opts.onerror === 'function' ? opts.onerror : null
+    this._onprogress = typeof opts.onprogress === 'function' ? opts.onprogress : null
     // One open copy per database: the in-memory index must be the only writer.
     // The Web Lock does what device-file's lock does for a directory store.
     this._locks = opts.locks !== undefined ? opts.locks : (globalThis.navigator && globalThis.navigator.locks) || null
@@ -144,8 +147,12 @@ class State {
       idb.request(tx.objectStore(VAL).getAllKeys())
     ])
 
+    // Opening decrypts the whole index (seconds for 150k keys, plan n), so
+    // the caller can show progress.
+    this._progress('decrypt', 0, ids.length)
     const entries = new Array(ids.length)
     for (let i = 0; i < ids.length; i++) {
+      if (i > 0 && i % PROGRESS_EVERY === 0) this._progress('decrypt', i, ids.length)
       const kid = seal.toBuffer(ids[i])
       const plain = seal.open(this._encKey, ad(TAG_IDX, kid), records[i])
       if (plain === null || plain.byteLength < seal.ID_BYTES) throw corrupt('an index record does not open')
@@ -161,6 +168,7 @@ class State {
       if (!stored.has(rid)) throw corrupt('a value record is missing')
     }
     this.table = table
+    this._progress('done', ids.length, ids.length)
 
     // Values no index record points at: garbage from before a close or crash.
     const live = new Set(table.map.values())
@@ -170,6 +178,15 @@ class State {
       const store = wtx.objectStore(VAL)
       for (const rid of orphans) store.delete(fromHex(rid))
       await idb.txDone(wtx, 'cleanup')
+    }
+  }
+
+  _progress (phase, done, total) {
+    if (this._onprogress === null) return
+    try {
+      this._onprogress({ phase, done, total })
+    } catch (_) {
+      // A failing progress callback must not fail the open.
     }
   }
 
