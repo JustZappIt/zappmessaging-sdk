@@ -27,12 +27,14 @@ class PushCaps {
    * @param {Object} o.kv async key-value store
    * @param {(o: {conversationId: string, member: string}) => Promise<{token: Buffer, expiresAt: number}|null>} [o.issue]
    * @param {(token: Buffer) => Promise<void>} [o.revoke]
+   * @param {(token: Buffer) => boolean} [o.valid] false: issue a fresh one (P1: re-subscribed, or half its life gone)
    * @param {() => number} [o.now]
    */
-  constructor ({ kv, issue = null, revoke = null, now = Date.now }) {
+  constructor ({ kv, issue = null, revoke = null, valid = null, now = Date.now }) {
     this.kv = kv
     this.issue = issue
     this.revoke = revoke
+    this.valid = typeof valid === 'function' ? valid : null
     this.now = now
     this._books = new Map() // conversation id -> { issued: {member: cap}, received: {issuer: cap} }
   }
@@ -59,7 +61,10 @@ class PushCaps {
     if (!this.enabled) return null
     const book = await this._book(conversationId)
     const have = book.issued[member]
-    if (have && have.expiresAt > this.now()) return { token: b4a.from(have.token, 'hex'), expiresAt: have.expiresAt }
+    if (have && have.expiresAt > this.now()) {
+      const token = b4a.from(have.token, 'hex')
+      if (!this.valid || this.valid(token)) return { token, expiresAt: have.expiresAt }
+    }
     const cap = await this.issue({ conversationId, member })
     if (!cap || !b4a.isBuffer(cap.token) || cap.token.byteLength === 0 || cap.token.byteLength > MAX_TOKEN_BYTES) return null
     book.issued[member] = { token: b4a.toString(cap.token, 'hex'), expiresAt: cap.expiresAt }

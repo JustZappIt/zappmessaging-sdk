@@ -11,7 +11,8 @@
  *
  * Seams: M8 `blindPeer` (blind-peer-client.js); M5 `store`, `kv`,
  * `createSwarm`, `mailbox.post`, `now`, `timers`; M9/M10b the `historyKeys`
- * frame; P1 `push.issue`, `push.revoke`, `push.ping`.
+ * frame; P1 `push.issue`, `push.revoke`, `push.ping`, `push.valid`,
+ * `push.flush`, `push.onGone` (push-client.js `seams()`).
  */
 
 const EventEmitter = require('bare-events')
@@ -61,8 +62,14 @@ class Messenger extends EventEmitter {
     this.mailbox = mailbox && typeof mailbox.post === 'function'
       ? new SealedMailbox({ identity, post: mailbox.post, stamp: mailbox.stamp, now })
       : null
-    this.push = new PushCaps({ kv, issue: push.issue, revoke: push.revoke, now })
+    this.push = new PushCaps({ kv, issue: push.issue, revoke: push.revoke, valid: push.valid, now })
     this.pushPing = typeof push.ping === 'function' ? push.ping : null
+    // Revocations queued by push.revoke go out at the next append or
+    // reconnect (plan e); a token the push server calls dead is forgotten.
+    this.pushFlush = typeof push.flush === 'function' ? push.flush : null
+    if (typeof push.onGone === 'function') {
+      push.onGone(({ conversationId, member, token }) => this.push.receiveRevoke(conversationId, member, { token }))
+    }
     this.sync = new CoreSync({
       store,
       identity,
@@ -106,6 +113,7 @@ class Messenger extends EventEmitter {
     if (this.catchUp_) this._catchUpTimer = this.timers.setTimeout(() => this.catchUp(), this._resumeDelayMs)
     await this._checkRotations()
     await this.groups.resume({ force: true })
+    this._flushPush()
   }
 
   conversation (id) {
@@ -172,6 +180,7 @@ class Messenger extends EventEmitter {
     const index = state.rotation.index
     const result = await this.sync.append(state, record)
     await this.delivery.onAppend(state, { coreKey: result.coreKey, length: result.length, index, epoch: state.epoch, extra })
+    this._flushPush()
     this._sessionOf(state.id, s => s.gossipSoon())
     if (typeof this.hooks.onAppend === 'function') {
       this.hooks.onAppend({ conversationId: state.id, coreKey: result.coreKey, seq: result.seq, length: result.length, view: this.views.get(state.id) })
@@ -305,6 +314,7 @@ class Messenger extends EventEmitter {
 
   async _onPeer (state, peer) {
     this.sync.replicateTo(state, peer.conn)
+    this._flushPush()
     const me = state.members.get(this.self)
     if (me && me.current) peer.send('cores', { current: me.current, previous: me.previous })
     this.emit('peer', { conversationId: state.id, identity: peer.identity })
@@ -445,6 +455,10 @@ class Messenger extends EventEmitter {
         await this.rotateCore(state.id).catch(err => this.emit('warning', err))
       }
     }
+  }
+
+  _flushPush () {
+    if (this.pushFlush && !this.closed) Promise.resolve().then(() => this.pushFlush()).catch(err => this.emit('warning', err))
   }
 
   _myBinding (state) {
