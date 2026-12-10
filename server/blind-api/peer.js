@@ -353,6 +353,11 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     })
   }
 
+  /** True when the blind peer has a record of `hex`. */
+  async function has (hex) {
+    return (await db.getCoreRecord(keyOf(hex))) !== null
+  }
+
   /** The length the blind peer knows: live if the core is open, else its record's. */
   async function length (hex) {
     const key = keyOf(hex)
@@ -442,6 +447,7 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     purge,
     tombstone,
     deleteRecord,
+    has,
     length,
     lastRegistered: hex => lastRegistered.get(hex) || null,
     hostBytes: host => hostBytes.get(host),

@@ -48,6 +48,26 @@ test('add-core: a purged v3 core is refused until a new hold; a held one is stor
   assert.ok(bp.api.metrics().counters['addRefused.no-hold'] >= 1)
 })
 
+test('a record left under a stub (a registration that raced the purge) is purged by the next sweep', async t => {
+  const bp = await startRealBlindPeer(t)
+  const w = await writerCore(t, 3)
+  const tk = token()
+  await bp.post('v3/blind/hold', await signed(bp, w.core, { tokens: [tk] }))
+  const link = await upload(bp, w.core)
+  await stored(bp, w.key, 3)
+  await bp.post('v3/blind/ack', ackOf(w.core, 3, tk))
+  await until(async () => (await bp.blindPeer.db.getCoreRecord(w.core.key)) === null)
+  await link.close()
+  // What an add-core that passed the gate just before the purge leaves behind.
+  bp.blindPeer.db.addCore({ key: w.core.key, priority: 1, announce: false, referrer: null })
+  await bp.blindPeer.flush()
+  assert.ok(await bp.blindPeer.db.getCoreRecord(w.core.key))
+  await bp.api.sweep()
+  assert.equal(await bp.blindPeer.db.getCoreRecord(w.core.key), null)
+  assert.ok(await bp.api.state.get('s', w.key), 'the stub stays')
+  assert.equal(bp.api.metrics().counters['purged.leftover'], 1)
+})
+
 test('ack: the acked prefix is cleared at once; when every token acked, the core is purged and replay is refused (T-15)', async t => {
   const bp = await startRealBlindPeer(t)
   const w = await writerCore(t, 4)

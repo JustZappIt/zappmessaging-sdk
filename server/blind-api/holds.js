@@ -199,12 +199,14 @@ class HoldService {
   }
 
   async _purge (core, { seq, aged }, reason) {
-    await this.peer.purge(core)
-    this.growth.forget(core)
+    // The stub goes first: from then on a registration of the core is
+    // refused, and no crash leaves it with neither its hold nor its stub.
+    await this.state.put('s', core, { lastSeq: seq, at: this.now(), floor: aged || 0 })
     this.held.delete(core)
+    this.growth.forget(core)
     await this.state.del('h', core)
     await this.state.del('a', core)
-    await this.state.put('s', core, { lastSeq: seq, at: this.now(), floor: aged || 0 })
+    await this.peer.purge(core)
     this.metrics.inc('purged.' + reason)
   }
 
@@ -212,12 +214,12 @@ class HoldService {
   async evicted (core) {
     return this.mutex.run(core, async () => {
       const rec = await this.state.get('h', core)
+      if (rec) await this.state.put('s', core, { lastSeq: rec.seq, at: this.now(), floor: rec.aged || 0 })
       this.held.delete(core)
       this.growth.forget(core)
       if (!rec) return
       await this.state.del('h', core)
       await this.state.del('a', core)
-      await this.state.put('s', core, { lastSeq: rec.seq, at: this.now(), floor: rec.aged || 0 })
     })
   }
 
@@ -237,6 +239,10 @@ class HoldService {
         this.metrics.inc('stubsExpired')
       } else {
         stubs++
+        // Nothing holds a stubbed core, so a blind-peer record under a stub
+        // is a leftover: a registration that raced the purge or an eviction,
+        // or a purge cut short. It goes now rather than never.
+        if (!this.held.has(core) && await this.peer.has(core)) await this._purgeLeftover(core)
       }
     }
     // Too many: past the hold's ts window a stub only repeats what `ts`
@@ -251,6 +257,14 @@ class HoldService {
       }
     }
     this.metrics.set('stubs', stubs)
+  }
+
+  async _purgeLeftover (core) {
+    await this.mutex.run(core, async () => {
+      if (this.held.has(core) || !(await this.state.get('s', core))) return
+      await this.peer.purge(core)
+      this.metrics.inc('purged.leftover')
+    })
   }
 
   _limited (route) {
