@@ -88,7 +88,7 @@ async function setup (t, { blindPeer = false } = {}) {
   })
 
   /** A browser: its own IndexedDB, identity and storage key. */
-  function browser ({ identity = hcrypto.keyPair(), indexedDB = new IDBFactory(), key = hcrypto.randomBytes(32), max = 4, now } = {}) {
+  function browser ({ identity = hcrypto.keyPair(), indexedDB = new IDBFactory(), key = hcrypto.randomBytes(32), max = 4, now, stamp } = {}) {
     const sockets = []
     const links = () => new RelayLinks({
       open: () => {
@@ -103,7 +103,7 @@ async function setup (t, { blindPeer = false } = {}) {
       storage: { key, indexedDB, locks: null },
       relay: { links },
       http: { request: transport.request },
-      blindPeer: relay.blindPeer ? { publicKey: b4a.from(relay.blindPeer.publicKey, 'hex') } : null,
+      blindPeer: relay.blindPeer ? { publicKey: b4a.from(relay.blindPeer.publicKey, 'hex'), stamp } : null,
       sessions: { max },
       now,
       options: FAST
@@ -222,7 +222,9 @@ test('browser seams: at the day switch a session moves to a new relay connection
 
 test('browser seams: to an offline recipient through the blind peer, over the relay and HTTP', async (t) => {
   const e = await setup(t, { blindPeer: true })
-  const a = e.browser()
+  const stamps = []
+  // The hold's proof of work (M8's stampHold in the app) is passed through.
+  const a = e.browser({ stamp: async (req) => { stamps.push(req); return { nonce: 0 } } })
   const b = e.browser()
   const am = await a.open()
   const bm = await b.open()
@@ -238,6 +240,7 @@ test('browser seams: to an offline recipient through the blind peer, over the re
   await until(() => am.deliveryState(sent.coreKey, sent.seq) !== 'sending', { what: 'Sent (held by the blind peer)', timeout: 30000 })
   let stats = (await e.relay.stats()).blind
   assert.ok(stats.holds >= 1 && stats.adds >= 1)
+  assert.ok(stamps.length >= 1 && stamps[0].core === sent.coreKey && stamps[0].budget > 0, 'each hold is stamped')
 
   // B catches up from the blind peer over its own relay link (the messenger
   // may already have started one), then acks over HTTP.
