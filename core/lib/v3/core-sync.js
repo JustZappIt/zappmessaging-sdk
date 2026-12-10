@@ -13,14 +13,25 @@
  * - Members' cores are downloaded in full and live, so each member holds,
  *   and therefore serves, every member's core: messages spread neighbour to
  *   neighbour (plan b2 point 1).
- * - Records are read in order with a persisted cursor per core.
+ * - Records are read in order with a persisted cursor per core. A block
+ *   bigger than any record (MAX_RECORD_BYTES plus the encryption padding) is
+ *   skipped unread.
+ * - Each member has a byte budget per conversation (SR M2): the size of its
+ *   cores we hold, plus those we closed. A member over it has its cores'
+ *   downloads stopped, and `onOverBudget` says so.
  */
 
 const b4a = require('b4a')
+const DefaultEncryption = require('hypercore/lib/default-encryption')
 const { deriveDirectKey, deriveGroupKey } = require('../conversation-keys')
-const { validateRecord, signCoreBinding, TYPES, encodeRecord } = require('./records')
+const { validateRecord, signCoreBinding, TYPES, encodeRecord, MAX_RECORD_BYTES } = require('./records')
 
 const CURSOR_PREFIX = 'v3/cursor/'
+const MAX_BLOCK_BYTES = MAX_RECORD_BYTES + DefaultEncryption.PADDING
+// What one member may make us store in one conversation: 128 MiB is over
+// 300,000 text messages of ~400 bytes each, and 2,048 records of the
+// maximum size.
+const MEMBER_BYTE_BUDGET = 128 * 1024 * 1024
 
 class CoreSync {
   /**
@@ -30,17 +41,22 @@ class CoreSync {
    * @param {Object} o.kv async key-value store: get(key), put(key, value)
    * @param {(e: Object) => void} o.onRecord called for each valid record read
    * @param {(state: Object) => void} [o.onProgress] called when a member core grows locally
+   * @param {(state: Object, identity: string, bytes: number) => void} [o.onOverBudget] a member went over its byte budget
+   * @param {number} [o.budget] bytes per member per conversation
    * @param {() => number} [o.now]
    */
-  constructor ({ store, identity, kv, onRecord, onProgress = () => {}, now = Date.now }) {
+  constructor ({ store, identity, kv, onRecord, onProgress = () => {}, onOverBudget = () => {}, budget = MEMBER_BYTE_BUDGET, now = Date.now }) {
     this.store = store
     this.identity = identity
     this.self = b4a.toString(identity.publicKey, 'hex')
     this.kv = kv
     this.onRecord = onRecord
     this.onProgress = onProgress
+    this.onOverBudget = onOverBudget
+    this.budget = budget
     this.now = now
     this.cores = new Map() // core key hex -> entry
+    this.over = new Set() // conversation id + '/' + member: over its byte budget
     this.closed = false
   }
 
@@ -139,14 +155,67 @@ class CoreSync {
     }
     const entry = this._track(state, keyHex, core, identity, false)
     entry.cursor = await this._loadCursor(keyHex)
-    core.download({ start: 0, end: -1 })
-    core.on('append', () => this._drain(entry))
+    core.on('append', () => {
+      this._fetch(entry)
+      this._drain(entry)
+    })
     core.on('download', () => {
       this._drain(entry)
       this.onProgress(state, entry)
     })
+    this._fetch(entry)
     this._drain(entry)
     return entry
+  }
+
+  /**
+   * Download what the core has grown by, unless that takes its member over
+   * budget. Not one live range (`end: -1`): its blocks would be requested as
+   * soon as the length is known, before any check could stop them. The
+   * length arrives first, with the tree (and its byte size), and 'append'.
+   */
+  _fetch (entry) {
+    if (this._checkBudget(entry)) return
+    const { core } = entry
+    const start = Math.min(entry.fetched, core.contiguousLength)
+    if (core.length <= start) return
+    entry.fetched = core.length
+    const range = core.download({ start, end: core.length })
+    const done = () => entry.ranges.delete(range)
+    entry.ranges.add(range)
+    range.done().then(done, done)
+  }
+
+  /** Bytes of `identity`'s cores in `state`: those open, and those closed. */
+  bytesOf (state, identity) {
+    let bytes = state.members.get(identity)?.spent || 0
+    for (const e of this.cores.values()) {
+      if (e.state.id === state.id && e.writer === identity && !e.writable) bytes += e.core.byteLength
+    }
+    return bytes
+  }
+
+  /** True when `entry`'s member is over its budget; stops its downloads the first time. */
+  _checkBudget (entry) {
+    const { state, writer } = entry
+    const tag = state.id + '/' + writer
+    if (!this.over.has(tag)) {
+      const bytes = this.bytesOf(state, writer)
+      if (bytes <= this.budget) return false
+      this.over.add(tag)
+      for (const e of this.cores.values()) {
+        if (e.state.id === state.id && e.writer === writer) this._stopDownload(e)
+      }
+      this.onOverBudget(state, writer, bytes)
+    }
+    this._stopDownload(entry)
+    return true
+  }
+
+  _stopDownload (entry) {
+    entry.overBudget = true
+    for (const range of entry.ranges) range.destroy()
+    entry.ranges.clear()
   }
 
   /**
@@ -162,7 +231,7 @@ class CoreSync {
   _track (state, key, core, writer, writable) {
     let entry = this.cores.get(key)
     if (!entry) {
-      entry = { state, key, core, writer, writable, cursor: 0, draining: false, again: false }
+      entry = { state, key, core, writer, writable, cursor: 0, draining: false, again: false, fetched: 0, ranges: new Set(), overBudget: false }
       this.cores.set(key, entry)
     }
     return entry
@@ -229,7 +298,10 @@ class CoreSync {
         while (!this.closed && entry.cursor < entry.core.length) {
           let value
           try {
-            value = await entry.core.get(entry.cursor, { wait: false })
+            const raw = await entry.core.get(entry.cursor, { wait: false, raw: true })
+            if (raw === null) break // not downloaded yet; 'download' wakes us
+            // Bigger than any record: skip it without decrypting or parsing.
+            value = raw.byteLength > MAX_BLOCK_BYTES ? undefined : await entry.core.get(entry.cursor, { wait: false })
           } catch (err) {
             if (this.closed || entry.core.closing) return
             value = undefined // undecodable: wrong key, or not JSON; skip it
@@ -286,11 +358,16 @@ class CoreSync {
    */
   async closeUnlisted (state) {
     const listed = new Set(state.allCores().map(c => c.key))
-    const gone = []
-    for (const [key, entry] of this.cores) {
-      if (entry.state.id === state.id && !entry.writable && !listed.has(key)) gone.push(key)
+    const closing = []
+    for (const [key, entry] of [...this.cores]) {
+      if (entry.state.id !== state.id || entry.writable || listed.has(key)) continue
+      this.cores.delete(key)
+      // Still stored, so it still counts against the member's budget.
+      const member = state.members.get(entry.writer)
+      if (member) member.spent = (member.spent || 0) + entry.core.byteLength
+      closing.push(entry.core.close().catch(() => {}))
     }
-    await this.closeCores(gone)
+    await Promise.all(closing)
   }
 
   /**
@@ -307,6 +384,7 @@ class CoreSync {
       await entry.core.close().catch(() => {})
     }
     for (const key of keys) await this.kv.del(CURSOR_PREFIX + key)
+    for (const tag of [...this.over]) if (tag.startsWith(state.id + '/')) this.over.delete(tag)
     return closed
   }
 
@@ -319,4 +397,4 @@ class CoreSync {
   }
 }
 
-module.exports = { CoreSync }
+module.exports = { CoreSync, MEMBER_BYTE_BUDGET, MAX_BLOCK_BYTES }

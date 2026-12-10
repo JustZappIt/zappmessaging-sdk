@@ -371,6 +371,7 @@ class ConversationState {
         current: m.current ? withEpoch(m.current) : null,
         previous: (m.previous || []).map(withEpoch).filter(Boolean),
         since: m.since || 0,
+        ...(Number.isSafeInteger(m.spent) && m.spent > 0 ? { spent: m.spent } : {}),
         ...(validChanges(m.changes) ? { changes: { tokens: m.changes.tokens, at: m.changes.at } } : {})
       })
       state.order.push(m.identity)

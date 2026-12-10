@@ -85,6 +85,10 @@ class Messenger extends EventEmitter {
       kv,
       now,
       onRecord: (e) => this._onRecord(e),
+      budget: options.memberByteBudget,
+      onOverBudget: (state, member, bytes) => {
+        this.emit('over-budget', { conversationId: state.id, member, bytes, budget: this.sync.budget })
+      },
       onProgress: (state, entry) => {
         this._sessionOf(state.id, s => s.gossipSoon())
         if (this.catchUp_) this.catchUp_.onGrowth(state, entry)
