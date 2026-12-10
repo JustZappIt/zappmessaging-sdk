@@ -86,18 +86,80 @@ test('M7 (g) after a restart nothing stored is "recent", so a flood can evict no
   assert.throws(() => again.putV3(tag(), box(), 'someone'), /is full/)
 })
 
-test('M7 (g) an entry older than 24 h is never evicted, even before the sweep forgets it', async t => {
+test('M7 (g), owner decision on H4: an entry older than 24 h stays evictable by a smaller depositor, even after the hourly prune', async t => {
   const s = store(t, { diskBudgetBytes: 2 * BLOCK })
   const old = tag()
-  s.putV3(old, box(), 'flooder')
+  s.putV3(old, box(1000), 'flooder')
   s.clock.offset += DAY + 1000
-  s.putV3(tag(), box(), 'flooder')
-  // Full. A newcomer may push out only the flooder's entry from today.
+  const today = tag()
+  s.putV3(today, box(1000), 'flooder')
+  s.prune()
+  // Full. A newcomer pushes out the flooder's newest entry, the next smaller
+  // depositor its day-old one.
   const late = tag()
   s.putV3(late, box(), 'newcomer')
-  assert.throws(() => s.putV3(tag(), box(), 'another'), /is full/)
-  assert.equal(count(s, old), 1)
+  assert.equal(count(s, today), 0)
+  const later = tag()
+  s.putV3(later, box(), 'another')
+  assert.equal(count(s, old), 0, 'a day-old flood entry is evicted')
+  // Nobody larger than a newcomer is left, so the next one is refused.
+  assert.throws(() => s.putV3(tag(), box(), 'third'), /is full/)
   assert.equal(count(s, late), 1)
+  assert.equal(count(s, later), 1)
+})
+
+test('H4: a 25-hour-old and a 29-day-old flood are evictable by a smaller depositor', async t => {
+  for (const age of [25 * 60 * 60 * 1000, 29 * DAY]) {
+    const s = store(t, { diskBudgetBytes: 10 * BLOCK })
+    const friend = tag()
+    s.putV3(friend, box(), 'friend')
+    const flood = []
+    for (let i = 0; i < 9; i++) {
+      const to = tag()
+      s.putV3(to, box(1000), 'flooder')
+      flood.push(to)
+    }
+    assert.throws(() => s.putV3(tag(), box(1000), 'flooder'), /is full/, 'the store is full')
+    s.clock.offset += age
+    // The hourly prune and the daily sweep have run meanwhile.
+    s.prune()
+    await s.sweep()
+    const late = []
+    for (let i = 0; i < 5; i++) {
+      const to = tag()
+      s.putV3(to, box(), 'newcomer-' + i)
+      late.push(to)
+    }
+    assert.equal(flood.filter(to => count(s, to) === 1).length, 4, 'five flood entries made room, newest first')
+    assert.deepEqual(flood.slice(0, 4).map(to => count(s, to)), [1, 1, 1, 1])
+    for (const to of late) assert.equal(count(s, to), 1)
+    assert.equal(count(s, friend), 1, 'the friend\'s mail is untouched')
+    assert.equal(s.stats().evicted, 5)
+  }
+})
+
+test('H4: the depositor bookkeeping is bounded; a flood that fills it is evicted like a disk flood, never forgotten', async t => {
+  const s = store(t, { maxRecent: 10 })
+  const friend = tag()
+  s.putV3(friend, box(), 'friend')
+  const flood = []
+  for (let i = 0; i < 9; i++) {
+    const to = tag()
+    s.putV3(to, box(1000), 'flooder')
+    flood.push(to)
+  }
+  // The disk has room, but the bookkeeping is full and nobody is larger.
+  assert.throws(() => s.putV3(tag(), box(1000), 'flooder'), /is full/)
+  assert.equal(s.recent.size, 10)
+  // Smaller depositors push the flood out, down to its oldest entry.
+  for (let i = 0; i < 8; i++) s.putV3(tag(), box(), 'newcomer-' + i)
+  assert.equal(flood.filter(to => count(s, to) === 1).length, 1)
+  assert.equal(count(s, flood[0]), 1)
+  s.putV3(tag(), box(10), 'tiny')
+  assert.equal(count(s, flood[0]), 0, 'the oldest flood entry is still evictable')
+  assert.equal(count(s, friend), 1)
+  assert.ok(s.recent.size <= 10)
+  assert.ok(s.sourceBytes.size <= 10)
 })
 
 test('M7 (g) a full mailbox refuses and pushes nothing out: a few addresses can\'t delete a pending invite', async t => {
@@ -229,17 +291,31 @@ test('M7 restart: entries, dedupe records and the disk charge survive', async t 
 
 test('M7 bounded memory: the recent index, the nonce table and the per-key limiters stay under their caps', async t => {
   const s = store(t, { maxRecent: 50 })
-  for (let i = 0; i < 300; i++) s.putV3(tag(), box(40), 'src-' + (i % 7))
+  for (let i = 0; i < 300; i++) {
+    try {
+      s.putV3(tag(), box(40), 'src-' + (i % 7))
+    } catch (err) {
+      // A full bookkeeping refuses a depositor nobody is larger than (H4).
+      assert.equal(err.code, 'full')
+    }
+  }
   assert.ok(s.recent.size <= 50)
   await s.sweep()
   assert.ok([...s.bySource.values()].reduce((n, st) => n + st.length, 0) <= 50, 'stacks drop stale ids at the sweep')
+  assert.ok(s.sourceBytes.size <= 7)
   assert.ok(s.daily.size > 0)
-  // A day on, the hourly prune forgets which source deposited where.
+  // A day on, the daily-cap buckets go; who deposited what is kept with each
+  // entry for its 30 days (H4).
   s.clock.offset += DAY + 1000
+  s.prune()
+  assert.equal(s.daily.size, 0, 'no daily-cap bucket outlives its day')
+  assert.ok(s.recent.size > 0)
+  // Thirty days on, the hourly prune forgets which source deposited where.
+  s.clock.offset += 29 * DAY
   s.prune()
   assert.equal(s.recent.size, 0)
   assert.equal(s.bySource.size, 0)
-  assert.equal(s.daily.size, 0, 'no daily-cap bucket outlives its day')
+  assert.equal(s.sourceBytes.size, 0)
 
   const nonces = new NonceTable({ maxAgeMs: 60000, max: 100 })
   for (let i = 0; i < 1000; i++) nonces.use('k' + i)

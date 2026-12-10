@@ -160,11 +160,19 @@ entries, bytes and deposits per source per day are capped; a mailbox at its cap
 refuses new deposits and never drops what it holds (a handful of addresses
 could otherwise rank a person's real invites out of their mailbox). The whole
 store has a disk budget: under pressure it drops the newest entries of the
-largest recent depositors (bytes in the last 24 h per source), never older
-mail, and a depositor larger than everyone left is refused. A source is the
-client address (an IPv6 address counts per /64), salted and hashed in memory
-for about a day; nothing about a depositor is written to disk. Through Nym many
-people share an exit address, so there proof of work is what a flood pays.
+largest depositors (the bytes each source still has stored, all deposited in
+the last 30 days), down to the size of the one depositing and never from a
+smaller one, and a depositor larger than everyone left is refused. A flood
+therefore stays evictable for its whole 30 days. A source is the client
+address (an IPv6 address counts per /64), salted and hashed, and kept in memory
+only, beside each of its entries, until the entry is acked, evicted or 30 days
+old. At most 100,000 entries are tracked (40 to 65 MB); when that is full, a
+deposit makes room the same way or is refused. Nothing about a depositor is
+written to disk. The salt is random per process, so a restart forgets every
+source: entries stored before it can't be evicted and stay until they are
+acked or age out. A flood that is on disk at a restart therefore stays for the
+rest of its 30 days. Through Nym many people share an exit address, so there
+proof of work is what a flood pays.
 Listings are paged so a flooded mailbox stays drainable.
 
 An entry's id is a hash of what was deposited, and an ack leaves a small

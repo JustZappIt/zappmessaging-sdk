@@ -17,20 +17,26 @@
  * - per mailbox: entries, bytes, and deposits per day per source;
  * - the whole store: a disk budget, charged per file in 4 KiB blocks (what
  *   the filesystem takes anyway). It replaces the old 10,000-entry ceiling.
- *   Under pressure it evicts the newest entries of the largest recent
- *   depositors (bytes deposited in the last 24 h, per source), and only of
- *   sources larger than the one depositing: a flood can push out its own
- *   kind, never older mail or a smaller depositor's. When nothing qualifies
- *   the deposit is refused.
+ *   Under pressure it evicts the newest entries of the largest depositors
+ *   (bytes of their entries still held, all deposited in the last 30 days),
+ *   and only of sources larger than the one depositing: a flood stays
+ *   evictable by every smaller depositor for its whole life, and never
+ *   pushes out a smaller depositor's mail. When nothing qualifies the
+ *   deposit is refused.
  * - a full mailbox refuses. It never pushes out what it holds: addresses are
  *   cheap to multiply, and every web deposit arrives from a few shared Nym
  *   exits, so ranking within one mailbox would let a handful of addresses
  *   delete a person's pending invites.
  *
  * A source is the depositor's address as the TLS terminator reported it,
- * hashed with a per-process salt by the caller. It lives in memory only, for
- * 24 hours; nothing about a depositor is written to disk. After a restart
- * every stored entry counts as old, so it can't be evicted.
+ * hashed with a per-process salt by the caller. It is kept in memory only,
+ * beside each entry, for the entry's life (30 days, or until it is acked or
+ * evicted); nothing about a depositor is written to disk. The bookkeeping is
+ * bounded (`maxRecent` entries): when it is full, a deposit makes room the
+ * same way as for the disk, from larger sources, or is refused. A restart
+ * forgets it all, and the salt with it: every entry stored before the
+ * restart has no source, so it can't be evicted and stays until it is acked
+ * or ages out.
  *
  * Every operation on one file is synchronous, so the async sweep, which
  * yields between files, never interleaves with a write to the same file.
@@ -40,13 +46,14 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { resolve, DAY } = require('./config')
-const { KeyedLimiter, ByteMeter } = require('../blind-api/limits')
+const { KeyedLimiter } = require('../blind-api/limits')
 const v1 = require('./v1')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const BLOCK = 4096
-const RECENT_MS = DAY
-const MAX_RECENT = 200000
+// Entries whose depositor is tracked, at most: 40 to 65 MB of bookkeeping
+// (measured: 390 bytes an entry from 50 sources, 640 from all distinct).
+const MAX_RECENT = 100000
 const MAX_EVICTIONS = 512
 // The phones' client refuses a listing over 256 KB; v1 pages stay at half.
 const MAX_LIST_BYTES = 128 * 1024
@@ -94,11 +101,12 @@ class MailboxStore {
       maxKeys: 100000,
       now: this.now
     })
-    this.meter = new ByteMeter({ windowMs: RECENT_MS, maxKeys: 50000, now: this.now })
-    // id -> { key, source, bytes, at } for entries deposited in the last 24 h
-    // (since start), oldest first; and per source, its ids in deposit order.
+    // id -> { key, source, bytes, at } for every entry held that was
+    // deposited since start, oldest first; per source, its ids in deposit
+    // order, and the bytes of those entries (what eviction ranks by).
     this.recent = new Map()
     this.bySource = new Map()
+    this.sourceBytes = new Map()
     this.charges = new Map()
     this.total = 0
     this.evicted = 0
@@ -190,6 +198,9 @@ class MailboxStore {
     }
 
     const over = () => {
+      // A full bookkeeping is pressure too: dropping the oldest of it would
+      // make those entries unevictable, which is what a flood wants.
+      if (source !== null && this.recent.size >= this.maxRecent) return true
       const size = Buffer.byteLength(JSON.stringify(entries.concat(gone, record)))
       return this.total + charge(size) - (this.charges.get(key) || 0) > this.config.diskBudgetBytes
     }
@@ -241,17 +252,21 @@ class MailboxStore {
   }
 
   /**
-   * Disk pressure: evict the newest recent entries of the largest recent
-   * depositors, largest first, but only sources that deposited more in the
-   * last 24 h than `source` has (counting this deposit).
+   * Pressure: evict the newest entries of the largest depositors, largest
+   * first, but only sources holding more than `source` does (counting this
+   * deposit).
    */
   _makeRoom (over, bytes, source, onEvict) {
-    const mine = (source !== null ? this.meter.get(source) : 0) + bytes
-    const ranked = this.meter.ranked().filter(r => r.key !== source && r.bytes > mine)
+    const mine = (source !== null ? this.sourceBytes.get(source) || 0 : 0) + bytes
+    const ranked = [...this.sourceBytes]
+      .filter(([key, held]) => key !== source && held > mine)
+      .sort((a, b) => b[1] - a[1])
+      .map(([key]) => ({ key }))
     let evictions = 0
     for (const { key: top } of ranked) {
       const stack = this.bySource.get(top) || []
-      while (stack.length && evictions < MAX_EVICTIONS) {
+      // Down to the depositor's size, not below: then the next source.
+      while (stack.length && evictions < MAX_EVICTIONS && (this.sourceBytes.get(top) || 0) > mine) {
         const id = stack.pop()
         const key = this._evict(id)
         if (key === null) continue
@@ -278,38 +293,46 @@ class MailboxStore {
   }
 
   _remember (id, key, source, bytes) {
-    this.meter.add(source, bytes)
     this.recent.set(id, { key, source, bytes, at: this.now() })
+    this.sourceBytes.set(source, (this.sourceBytes.get(source) || 0) + bytes)
     let stack = this.bySource.get(source)
     if (!stack) this.bySource.set(source, (stack = []))
     stack.push(id)
+    // A safety net: _deposit makes room before the bookkeeping is full.
     while (this.recent.size > this.maxRecent) this._forget(this.recent.keys().next().value)
   }
 
   _forget (id) {
+    const r = this.recent.get(id)
+    if (!r) return
     this.recent.delete(id)
+    const left = (this.sourceBytes.get(r.source) || 0) - r.bytes
+    if (left > 0) this.sourceBytes.set(r.source, left)
+    else this.sourceBytes.delete(r.source)
   }
 
-  /** The bookkeeping of an entry deposited in the last 24 h, else null. */
+  /** The bookkeeping of an entry still within its 30 days, else null. */
   _fresh (id) {
     const r = this.recent.get(id)
-    return r && r.at >= this.now() - RECENT_MS ? r : null
+    return r && r.at >= this.now() - this.config.ttlMs ? r : null
   }
 
   /**
-   * Recent-deposit bookkeeping older than 24 h goes; stacks lose stale ids;
-   * a daily-cap bucket untouched for 24 h is full again, so it goes too (it
-   * pairs a source with a mailbox). Run hourly and by the sweep.
+   * Bookkeeping of entries past their 30 days goes (the sweep has removed
+   * them, or will); stacks lose stale ids; a daily-cap bucket untouched for
+   * 24 h is full again, so it goes too (it pairs a source with a mailbox).
+   * Run hourly and by the sweep.
    */
   prune () {
-    const cutoff = this.now() - RECENT_MS
+    const cutoff = this.now() - this.config.ttlMs
     for (const [id, r] of this.recent) {
       if (r.at >= cutoff) break
-      this.recent.delete(id)
+      this._forget(id)
     }
     // Buckets are kept in order of last use, so the stale ones come first.
+    const dayAgo = this.now() - DAY
     for (const [k, b] of this.daily.buckets) {
-      if (b.at >= cutoff) break
+      if (b.at >= dayAgo) break
       this.daily.buckets.delete(k)
     }
     for (const [source, stack] of this.bySource) {
@@ -317,7 +340,6 @@ class MailboxStore {
       if (live.length) this.bySource.set(source, live)
       else this.bySource.delete(source)
     }
-    for (const key of [...this.meter.entries.keys()]) if (this.meter.get(key) === 0) this.meter.delete(key)
   }
 
   /**
@@ -459,4 +481,4 @@ class MailboxStore {
   }
 }
 
-module.exports = { MailboxStore, MailboxError, BLOCK, RECENT_MS, MAX_RECENT, MAX_LIST_BYTES }
+module.exports = { MailboxStore, MailboxError, BLOCK, MAX_RECENT, MAX_LIST_BYTES }

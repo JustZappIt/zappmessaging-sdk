@@ -136,7 +136,8 @@ function attachInviteMailbox (blindPeer, opts = {}) {
     sweep().catch(() => metrics.inc('sweep.errors'))
     const daily = setInterval(() => sweep().catch(() => metrics.inc('sweep.errors')), config.sweepIntervalMs)
     const report = setInterval(logMetrics, config.metricsIntervalMs)
-    // Depositor bookkeeping (hashed addresses) lives about 24 h, not 48.
+    // Depositor bookkeeping (hashed addresses) goes within an hour of its
+    // entry's 30 days, and daily-cap buckets within an hour of their day.
     const prune = setInterval(() => store.prune(), PRUNE_INTERVAL_MS)
     for (const t of [daily, report, prune]) {
       if (t.unref) t.unref()
