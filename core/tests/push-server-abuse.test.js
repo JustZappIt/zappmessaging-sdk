@@ -132,7 +132,9 @@ test('M5: one sender\'s token gets only its share of a recipient\'s day; other m
   assert.equal(await ping(tokenFor(reg, p.clock.now())), 202)
   assert.equal(timers.size, 1, 'a trailing push waits')
   p.clock.advance(20000)
-  assert.equal(await ping(hostile), 202, 'coalesced into the waiting push')
+  // Past its share it is refused even now, so its answer can't tell it that
+  // someone else's ping is waiting; the waiting push still goes.
+  assert.equal(await ping(hostile), 429, 'no 202 that says a push is waiting')
   timers.fire()
   await p.push.sender.idle()
   assert.equal(p.svc.requests.length, 4)
