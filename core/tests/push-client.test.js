@@ -264,3 +264,143 @@ test('delivery: above 50 members with tokens, a random 50 are pinged; at or belo
   }
   assert.ok(new Set(sets).size > 1, 'a different random 50 each time')
 })
+
+// A large group driven through Delivery itself: appends, then the 30 s check.
+// `online` members are in the view but never reached; the rest are absent.
+// Randomness is seeded, so a run is repeatable.
+function bigGroup ({ size = 120, online = new Set(), seed = 1 } = {}) {
+  let s = seed >>> 0
+  const random = (n) => {
+    s = (s + 0x6D2B79F5) >>> 0
+    let x = s
+    x = Math.imul(x ^ (x >>> 15), x | 1)
+    x ^= x + Math.imul(x ^ (x >>> 7), x | 61)
+    return Math.floor((((x ^ (x >>> 14)) >>> 0) / 4294967296) * n)
+  }
+  const others = []
+  for (let i = 1; i < size; i++) others.push('m' + i)
+  const tokens = {}
+  for (const r of others) tokens[r] = b4a.alloc(45, Number(r.slice(1)))
+  const core = 'aa'.repeat(32)
+  const state = { id: 'conv', order: ['me', ...others], members: new Map([['me', { current: { key: core } }]]) }
+  const view = { fallback: false, isOnline: r => online.has(r), heldBy: () => 0, reached: () => false }
+  const pinged = []
+  const errors = []
+  const m = {
+    self: 'me',
+    states: new Map([['conv', state]]),
+    views: new Map([['conv', view]]),
+    sessions: new Map(),
+    sync: { entry: () => null, openWriter: async () => null },
+    push: { tokens: async () => tokens },
+    pushPing: async (e) => { pinged.push(e.member) },
+    emit: (name, err) => { if (name === 'warning') errors.push(err) }
+  }
+  let now = 1e9
+  const d = new Delivery({ messenger: m, client: null, kv: new MemoryKV(), now: () => now, timers: { setTimeout, clearTimeout }, options: { random } })
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  let length = 0
+  // One message: its append, then its 30 s check. Returns who it pinged.
+  const message = async () => {
+    const from = pinged.length
+    await d.onAppend(state, { coreKey: core, length: ++length, index: 0, epoch: 0 })
+    await settle()
+    now += 31 * 1000
+    await d._run(d.records.get(core))
+    await settle()
+    return pinged.slice(from)
+  }
+  return { message, others, errors }
+}
+
+test('delivery: in a 120-member group, every absent member is pinged over later messages, none starved', async () => {
+  const g = bigGroup({ seed: 7 })
+  const first = await g.message()
+  assert.equal(first.length, MAX_PINGS)
+  const missed = new Set(g.others.filter(r => !first.includes(r)))
+  assert.equal(missed.size, 69)
+  for (let k = 0; k < 20; k++) {
+    const got = await g.message()
+    assert.equal(got.length, MAX_PINGS, 'message ' + (k + 2) + ' pings a fresh 50 of the members not caught up')
+    assert.equal(new Set(got).size, got.length, 'each member at most once per message')
+    for (const r of got) missed.delete(r)
+  }
+  assert.equal(missed.size, 0, 'members outside the first pick were pinged later: ' + [...missed].join())
+  assert.deepEqual(g.errors, [])
+})
+
+test('delivery: one message never pings more than 50, across its append and its 30 s check', async () => {
+  // 59 absent (registered at the append), 60 in the view but not reached
+  // (registered at the 30 s check).
+  const online = new Set()
+  for (let i = 60; i < 120; i++) online.add('m' + i)
+  for (const seed of [1, 2, 3]) {
+    const g = bigGroup({ online, seed })
+    for (let k = 0; k < 3; k++) {
+      const got = await g.message()
+      assert.equal(got.length, MAX_PINGS, 'seed ' + seed + ' message ' + (k + 1))
+      assert.equal(new Set(got).size, got.length)
+    }
+    assert.deepEqual(g.errors, [])
+  }
+})
+
+test('delivery: at or below 50 not caught up, every one is pinged for each message', async () => {
+  const online = new Set()
+  for (let i = 11; i < 120; i++) online.add('m' + i)
+  // m1..m10 absent; the rest in the view and not reached, so late at the check.
+  const g = bigGroup({ size: 30, online })
+  for (let k = 0; k < 3; k++) {
+    const got = await g.message()
+    assert.equal(got.length, 29, 'each of the 29 members, once')
+    assert.equal(new Set(got).size, 29)
+  }
+})
+
+test('delivery: a reopened tab never pings more than 50 for a message, through its look again', async () => {
+  // A record left with blocks unsent, its 30 s check already run: resume()
+  // checks it again with a check that has no `pinged` (as one saved before
+  // `pinged` existed). m1 is reached only through a neighbour, so a look
+  // again follows every 5 s; the other 118 are absent.
+  const others = []
+  for (let i = 1; i < 120; i++) others.push('m' + i)
+  const tokens = {}
+  for (const r of others) tokens[r] = b4a.alloc(45, Number(r.slice(1)))
+  const core = 'aa'.repeat(32)
+  const state = { id: 'conv', order: ['me', ...others], members: new Map([['me', { current: { key: core } }]]) }
+  const view = { fallback: false, isOnline: () => false, heldBy: () => 0, reached: r => r === 'm1' }
+  const pinged = []
+  const m = {
+    self: 'me',
+    states: new Map([['conv', state]]),
+    views: new Map([['conv', view]]),
+    sessions: new Map(),
+    sync: { entry: () => null, openWriter: async () => null },
+    push: { tokens: async () => tokens },
+    pushPing: async (e) => { pinged.push(e.member) },
+    emit: () => {}
+  }
+  const kv = new MemoryKV()
+  const need = {}
+  for (const r of others) need[r] = 1
+  await kv.put('v3/delivery-index', [core])
+  await kv.put('v3/delivery/' + core, { conv: 'conv', core, index: 0, epoch: 0, length: 1, need, known: {}, sticky: [], pending: [], registered: false, start: 0, lastSeq: 0, sent: 0, delivered: 0, checks: [], failures: 0, dirty: false })
+  let now = 1e9
+  const noTimer = { setTimeout: () => 0, clearTimeout () {}, setInterval: () => 0, clearInterval () {} }
+  const d = new Delivery({ messenger: m, client: null, kv, now: () => now, timers: noTimer })
+  await d.ready()
+  now += 21 * 1000
+  d.resume()
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  await d._busy.get(core)
+  await settle()
+  assert.equal(pinged.length, MAX_PINGS)
+  for (let k = 0; k < 3; k++) {
+    now += 5 * 1000
+    await d._run(d.records.get(core))
+    await settle()
+  }
+  assert.ok(d.records.get(core).checks.length > 0, 'the look again is still running')
+  assert.equal(pinged.length, MAX_PINGS, 'no more pings for this message from its look again')
+  assert.equal(new Set(pinged).size, MAX_PINGS)
+})
