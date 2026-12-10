@@ -409,12 +409,18 @@ class MailboxStore {
     else this.charges.delete(key)
   }
 
-  /** Disk charges from file sizes alone; contents are read by the sweep. */
+  /** Disk charges from file sizes alone; contents are read by the sweep. Leftover temporary files go. */
   _scan () {
     for (const [kind, dir] of [['v1', this.directory], ['v3', path.join(this.directory, 'v3')]]) {
       let names = []
       try { names = fs.readdirSync(dir) } catch (_) {}
       for (const name of names) {
+        // A write cut short leaves its temporary file; nothing reads it, so
+        // no sweep would ever age it out (b3).
+        if (/^[0-9a-f]{64}\.json\.tmp$/.test(name)) {
+          try { fs.unlinkSync(path.join(dir, name)) } catch (_) {}
+          continue
+        }
         if (!/^[0-9a-f]{64}\.json$/.test(name)) continue
         try {
           this._setCharge(kind + '/' + name.slice(0, 64), charge(fs.statSync(path.join(dir, name)).size))

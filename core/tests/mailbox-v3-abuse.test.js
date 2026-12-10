@@ -362,3 +362,14 @@ test('SR: the nonce table outlives what the HTTP limits let through', () => {
   assert.ok(nonceTableSize(resolve({}), 10 * 60 * 1000) >= 10 * (600 + 12000))
   assert.ok(nonceTableSize(resolve({ maxV3RequestsPerMinute: 60000 }), 10 * 60 * 1000) >= 10 * 60600)
 })
+
+test('SR (b3): a write cut short leaves no file that outlives the 30 days', async t => {
+  const s = store(t)
+  const a = tag()
+  s.putV3(a, box(), 'x')
+  const leftovers = [path.join(s.directory, 'v3', a + '.json.tmp'), path.join(s.directory, tag() + '.json.tmp')]
+  for (const f of leftovers) fs.writeFileSync(f, JSON.stringify([{ id: 'x', box: 'AAAA', n: 3, createdAt: 0 }]))
+  const again = new MailboxStore({ directory: s.directory })
+  for (const f of leftovers) assert.equal(fs.existsSync(f), false, path.basename(f))
+  assert.equal(again.listV3(a, 1 << 20).entries.length, 1, 'the real file stays')
+})
