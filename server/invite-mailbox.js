@@ -33,7 +33,11 @@ const { Metrics } = require('./blind-api/metrics')
 
 const PROTOCOL = 'zapp-invite-mailbox'
 const CHANNEL_ID = b4a.from('zi')
-const MAX_TRACKED_NONCES = 10000
+// Signed v1 and v3 reads share one table, v1 and v3 HTTP each under its own
+// aggregate limit (600 a minute by default). A nonce is kept for two 5-minute
+// windows, and the table outlives any flood those limits let through
+// meanwhile (2 × 600 × 10 < 20,000), so a flood can't push out a live nonce.
+const MAX_TRACKED_NONCES = 20000
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000
 
 /**
@@ -53,14 +57,18 @@ function attachInviteMailbox (blindPeer, opts = {}) {
   // Loaded here, not at the top: v3 checks pull in the v3 wire (and through
   // it Hypercore), and the v2 tests that use MailboxStore alone run where
   // Hypercore's Bare-only dependencies can't load.
-  const { MailboxV3 } = require('./mailbox/v3')
+  const { MailboxV3, AUTH_MAX_AGE_MS: V3_AUTH_MAX_AGE_MS } = require('./mailbox/v3')
   const { createMailboxHttp } = require('./mailbox/http')
   const config = resolve(opts)
   const now = opts.now || (() => Date.now())
   const store = opts.store || new MailboxStore({ ...opts, now })
   const log = opts.log || (() => {})
   const metrics = new Metrics()
-  const nonces = new NonceTable({ maxAgeMs: v1.AUTH_MAX_AGE_MS, max: MAX_TRACKED_NONCES, now })
+  // A request is good while its timestamp is within the window either side
+  // of now, so one dated ahead stays valid for up to two windows after it is
+  // first seen: its nonce must be remembered that long.
+  const maxAgeMs = 2 * Math.max(v1.AUTH_MAX_AGE_MS, V3_AUTH_MAX_AGE_MS)
+  const nonces = new NonceTable({ maxAgeMs, max: MAX_TRACKED_NONCES, now })
   const v3 = new MailboxV3({ store, config, nonces, metrics, now })
   const salt = crypto.randomBytes(32)
   const rpcs = new Set()

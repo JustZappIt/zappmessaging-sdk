@@ -278,3 +278,28 @@ test('M7: phones keep their v1 mailbox: HTTPS and Protomux, 16 KB envelopes, sig
   const viaDht = await phone.throughDht(env.network.dht(recipient), recipient, env.keyPair.publicKey, null, req => phone.drainInvites(req, recipient, async () => true))
   assert.equal(viaDht.length, 1)
 })
+
+test('signed reads dated ahead stay replays for as long as their ts passes, v1 and v3', async t => {
+  const env = await startMailbox(t)
+  const bob = hcrypto.keyPair()
+  const MIN = 60 * 1000
+
+  // v3: up to five minutes ahead is fresh, so the request stays valid for up
+  // to ten minutes after the server first sees it.
+  const ahead = mb.createAuthRequest(bob, 'list', [], env.clock.now() + 4 * MIN)
+  assert.equal((await env.post('/v3/list', ahead)).status, 200)
+  env.clock.offset += 6 * MIN
+  assert.equal((await env.post('/v3/list', ahead)).status, 200, 'second copy, inside its ts window')
+  assert.equal((await env.post('/v3/list', ahead)).status, 200, 'third copy')
+  assert.equal((await env.post('/v3/list', ahead)).status, 403, 'a fourth copy is still a replay')
+
+  // v1, on a mailbox of its own: the phones' client stamps Date.now(), so
+  // the server's clock runs behind to see it four minutes ahead. Phones
+  // never repeat a request.
+  const v1 = await startMailbox(t)
+  v1.clock.offset = -4 * MIN
+  const auth = phone.createAuthRequest('list', bob, [])
+  assert.equal((await v1.post('/list', auth)).status, 200)
+  v1.clock.offset += 6 * MIN
+  assert.equal((await v1.post('/list', auth)).status, 400, 'still a replay')
+})
