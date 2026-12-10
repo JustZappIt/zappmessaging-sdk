@@ -100,28 +100,26 @@ test('M7 (g) an entry older than 24 h is never evicted, even before the sweep fo
   assert.equal(count(s, late), 1)
 })
 
-test('M7 (g) a full mailbox: one flooder can\'t keep others out, nor push them out', async t => {
+test('M7 (g) a full mailbox refuses and pushes nothing out: a few addresses can\'t delete a pending invite', async t => {
   const s = store(t, { maxPerRecipient: 10 })
   const victim = tag()
-  for (let i = 0; i < 10; i++) s.putV3(victim, box(), 'flooder')
-  assert.throws(() => s.putV3(victim, box(), 'flooder'), /recipient is full/)
+  // A real invite, through the shared Nym exit.
+  const invite = s.putV3(victim, box(2000), 'nym-exit')
+  // Small boxes from a few addresses, each holding less than the invite.
+  for (let i = 0; i < 9; i++) s.putV3(victim, box(), 'attacker-' + (i % 3))
+  for (const source of ['attacker-0', 'attacker-9', 'nym-exit']) {
+    assert.throws(() => s.putV3(victim, box(), source), /recipient is full/)
+  }
+  const ids = s.listV3(victim, 1 << 20).entries.map(e => e.id)
+  assert.equal(ids.length, 10)
+  assert.ok(ids.includes(invite.id), 'the invite is still there')
 
-  const legit = s.putV3(victim, box(), 'friend')
-  const ids = () => s.listV3(victim, 1 << 20).entries.map(e => e.id)
-  assert.ok(ids().includes(legit.id), 'a different depositor gets in, at the flooder\'s expense')
-  assert.equal(ids().length, 10)
-  assert.throws(() => s.putV3(victim, box(), 'flooder'), /recipient is full/, 'and the flooder can\'t take the place back')
-  assert.ok(ids().includes(legit.id))
-
-  // The byte cap works the same way: ten full group invites fill 1 MiB.
+  // The byte cap the same way: ten full group invites fill 1 MiB.
   const roomy = store(t)
   const big = tag()
   for (let i = 0; i < 10; i++) roomy.putV3(big, box(mb.MAX_BOX_BYTES), 'flooder')
-  assert.throws(() => roomy.putV3(big, box(mb.MAX_BOX_BYTES), 'flooder'), /byte quota/)
-  const invite = roomy.putV3(big, box(mb.MAX_BOX_BYTES), 'friend')
-  const listed = roomy.listV3(big, 1 << 30).entries
-  assert.equal(listed.length, 10)
-  assert.ok(listed.some(e => e.id === invite.id))
+  assert.throws(() => roomy.putV3(big, box(mb.MAX_BOX_BYTES), 'friend'), /byte quota/)
+  assert.equal(roomy.listV3(big, 1 << 30).entries.length, 10)
 })
 
 test('M7 (g) deposits per source per day are capped per mailbox; others are unaffected; it refills', async t => {

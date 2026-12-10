@@ -22,7 +22,10 @@
  *   sources larger than the one depositing: a flood can push out its own
  *   kind, never older mail or a smaller depositor's. When nothing qualifies
  *   the deposit is refused.
- * - a full mailbox makes room the same way, ranked within that mailbox.
+ * - a full mailbox refuses. It never pushes out what it holds: addresses are
+ *   cheap to multiply, and every web deposit arrives from a few shared Nym
+ *   exits, so ranking within one mailbox would let a handful of addresses
+ *   delete a person's pending invites.
  *
  * A source is the depositor's address as the TLS terminator reported it,
  * hashed with a per-process salt by the caller. It lives in memory only, for
@@ -170,21 +173,16 @@ class MailboxStore {
     if (sender && entries.filter(e => e.sender === sender).length >= this.config.maxPerSender) {
       throw new MailboxError('quota', 'invite mailbox sender quota exceeded')
     }
-    // Counted before the mailbox makes room, so hammering a full mailbox
-    // spends the depositor's own allowance.
+    // Counted before the mailbox's caps, so hammering a full mailbox spends
+    // the depositor's own allowance.
     if (source !== null && !this.daily.take(key + '|' + source)) {
       throw new MailboxError('daily', 'invite mailbox daily deposits exceeded')
     }
-    const fits = list => list.length < this.config.maxPerRecipient &&
-      list.reduce((sum, e) => sum + entryBytes(e), 0) + bytes <= maxBytes
-    if (!fits(entries)) {
-      this._makeRoomInBox(key, entries, bytes, source, fits)
-      ;({ entries, gone } = this._read(key))
-      if (!fits(entries)) {
-        throw entries.length >= this.config.maxPerRecipient
-          ? new MailboxError('recipient-full', 'invite mailbox recipient is full')
-          : new MailboxError('recipient-full', 'invite mailbox recipient byte quota exceeded')
-      }
+    if (entries.length >= this.config.maxPerRecipient) {
+      throw new MailboxError('recipient-full', 'invite mailbox recipient is full')
+    }
+    if (entries.reduce((sum, e) => sum + entryBytes(e), 0) + bytes > maxBytes) {
+      throw new MailboxError('recipient-full', 'invite mailbox recipient byte quota exceeded')
     }
 
     const over = () => {
@@ -236,30 +234,6 @@ class MailboxStore {
     gone.sort((a, b) => a.createdAt - b.createdAt)
     this._write(key, remaining.concat(gone.slice(-this.config.maxGonePerRecipient)))
     return removed
-  }
-
-  /**
-   * Evict the newest recent entries of the sources this mailbox holds most
-   * of, while they hold more of it than `source` would after its deposit.
-   */
-  _makeRoomInBox (key, entries, bytes, source, fits) {
-    const held = new Map()
-    for (const e of entries) {
-      const r = this._fresh(e.id)
-      if (r) held.set(r.source, (held.get(r.source) || 0) + r.bytes)
-    }
-    const mine = (held.get(source) || 0) + bytes
-    let list = entries
-    for (let i = 0; i < MAX_EVICTIONS && !fits(list); i++) {
-      let top = null
-      for (const [s, b] of held) if (s !== source && b > mine && (!top || b > held.get(top))) top = s
-      if (!top) return
-      const victim = list.filter(e => this._fresh(e.id)?.source === top).pop()
-      if (!victim) { held.delete(top); continue }
-      held.set(top, held.get(top) - this.recent.get(victim.id).bytes)
-      this._evict(victim.id)
-      list = this._read(key).entries
-    }
   }
 
   /**

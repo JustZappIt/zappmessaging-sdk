@@ -141,20 +141,20 @@ ciphertext. It does learn which identity is writing to which identity, which is
 the routing metadata the mailbox cannot avoid.
 
 `put` is open by necessity: a sender has no way to authenticate to a mailbox
-belonging to someone who has never been online. Phones' v1 envelopes are
-capped at 16 KB and bounded per sender; the web's v3 boxes are sealed (the
-server doesn't learn the sender), up to 96 KiB, the size of a full group's
-invite, and each costs proof of work bound to the recipient and the bytes.
-Per mailbox, entries, bytes and deposits per source per day are capped; a
-mailbox at its cap makes room by dropping the newest entry of whoever holds
-most of it, but only for a depositor holding less. The whole store has a disk
-budget: under pressure it drops the newest entries of the largest recent
-depositors (bytes in the last 24 h per source), never older mail, and a
-depositor larger than everyone left is refused. A source is the client
-address, salted and hashed in memory for 24 hours; nothing about a depositor
-is written to disk. Through Nym many people share an exit address, so there
-proof of work is what a flood pays. Listings are paged so a flooded mailbox
-stays drainable.
+belonging to someone who has never been online. Phones' v1 envelopes are capped
+at 16 KB and bounded per sender; the web's v3 boxes are sealed (the server
+doesn't learn the sender), up to 96 KiB, the size of a full group's invite, and
+each costs proof of work bound to the recipient and the bytes. Per mailbox,
+entries, bytes and deposits per source per day are capped; a mailbox at its cap
+refuses new deposits and never drops what it holds (a handful of addresses
+could otherwise rank a person's real invites out of their mailbox). The whole
+store has a disk budget: under pressure it drops the newest entries of the
+largest recent depositors (bytes in the last 24 h per source), never older
+mail, and a depositor larger than everyone left is refused. A source is the
+client address (an IPv6 address counts per /64), salted and hashed in memory
+for about a day; nothing about a depositor is written to disk. Through Nym many
+people share an exit address, so there proof of work is what a flood pays.
+Listings are paged so a flooded mailbox stays drainable.
 
 An entry's id is a hash of what was deposited, and an ack leaves a small
 dedupe record, so a retried deposit (the web sends a request up to three
