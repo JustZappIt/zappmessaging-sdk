@@ -61,7 +61,7 @@ test('a liar can drop claims but never invent one', () => {
   // The liar signs "victim is online and has everything" with its own key.
   const forged = signClaim(liar, { ctx, ts: NOW, rosterHash: view.rosterHash, lengths: [9, 9, 9] })
   forged.identity = victim.publicKey
-  assert.equal(view.ingest([forged], 'liar'), 0)
+  assert.equal(view.ingest([forged], 'liar'), -1)
   assert.equal(view.isOnline(victimHex), false)
   assert.deepEqual(view.absent().sort(), keys.slice(1).map(k => b4a.toString(k.publicKey, 'hex')).sort())
 })
@@ -233,6 +233,34 @@ test('a removed member\'s frames are ignored during its grace window', () => {
   session._onMessage(goneP, 'pushCap', { token: b4a.alloc(4), expiresAt: NOW + 1 })
   session._onMessage(otherP, 'app', { type: 'x', payload: b4a.alloc(0) })
   assert.deepEqual(frames, ['app', 'app'])
+})
+
+test('SR L2: the first claim that fails verification closes the sender\'s channel', () => {
+  const keys = members(4)
+  const [me, liar, victim, other] = keys
+  const hexOf = (k) => b4a.toString(k.publicKey, 'hex')
+  const state = stateFor(me, keys)
+  const c = clock()
+  const view = new PresenceView({ state, identity: me, now: c.now })
+  const timers = { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} }
+  const session = new ConversationSession({ state, view, identity: me, createSwarm: null, lengths: () => [0, 0, 0, 0], now: c.now, timers })
+  let destroyed = 0
+  const liarP = { identity: hexOf(liar), destroy: () => { destroyed++ } }
+  session.peers.set(liarP.identity, liarP)
+  const forged = signClaim(liar, { ctx: state.ctx, ts: NOW, rosterHash: view.rosterHash, lengths: [9, 9, 9, 9] })
+  forged.identity = victim.publicKey
+  const honest = new PresenceView({ state: stateFor(other, keys), identity: other, now: c.now }).own([0, 0, 0, 0])
+  // One bad signature and the rest of the frame is not even checked.
+  session._onMessage(liarP, 'claims', [forged, honest])
+  assert.equal(destroyed, 1)
+  assert.equal(view.isOnline(hexOf(other)), false)
+  assert.equal(view.isOnline(hexOf(victim)), false)
+  // Valid claims from an honest peer are taken as before.
+  const otherP = { identity: hexOf(other), destroy: () => { destroyed++ } }
+  session.peers.set(otherP.identity, otherP)
+  session._onMessage(otherP, 'claims', [honest])
+  assert.equal(destroyed, 1)
+  assert.equal(view.isOnline(hexOf(other)), true)
 })
 
 test('reached, second condition: online, and a member its own claim names as a neighbour holds the block', () => {
