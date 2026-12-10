@@ -345,6 +345,9 @@ class ImportSession extends EventEmitter {
     if (!this._net) return
     const frame = classify(value, peer, (topic) => this._groupByTopic(topic))
     if (frame.kind === 'message') {
+      // A DM only from a contact the person re-added: a group member who
+      // isn't one is let in for the group only.
+      if (frame.target.type === 'direct' && !this.data.contacts.includes(peer)) return
       frame.record.isFromMe = false
       this._import(frame.target, [frame.record], { via: 'live', peer })
     } else if (frame.kind === 'core-keys') {
@@ -373,6 +376,9 @@ class ImportSession extends EventEmitter {
   }
 
   _queueCore (job) {
+    // A DM core only from a contact the person re-added (not a group member,
+    // and not a stranger's direct invite in the mailbox).
+    if (!job.group && !this.data.contacts.includes(job.contact)) return
     const cores = this.data.cores
     if (cores.some(c => c.key === job.key)) return
     const seen = this.data.seen[job.key]

@@ -219,6 +219,13 @@ test('link-join (H5): the phones\' request, the creator\'s admission, then the g
   assert.equal(records[0].content, 'welcome back')
   assert.deepEqual(env.recovery.runs[1], [{ contact: ben, keys: [benCore], mine: false, group: group.groupId }])
 
+  // Ben is a member, not a contact the person re-added: no DM from him, live or from a core.
+  conn.json({ ...msg(ben, 'a DM, not for the group'), conversationId: 'dm-ben' })
+  conn.json({ type: '__core_keys', cores: { 'dm-ben': hex(crypto.randomBytes(32)) } })
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(env.imported.length, 1)
+  assert.equal(env.recovery.runs.length, 2)
+
   // Someone not in the group can't write into it.
   env.s.data.contacts.push(peerKey())
   const outsider = env.s.data.contacts.at(-1)
@@ -233,7 +240,8 @@ test('link-join: the creator\'s signed answers, and other invites in the mailbox
   const env = session(t)
   const full = othersGroup()
   const pending = othersGroup()
-  await env.s.start()
+  const friend = crypto.keyPair()
+  await env.s.start({ contacts: [hex(friend.publicKey)] })
   await env.s.addLink(full.link)
   await env.s.addLink(pending.link)
   const result = (g, status) => gl.createJoinResult(g.material.rendezvous, { linkId: g.linkId, joinerKey: env.self, status })
@@ -241,14 +249,16 @@ test('link-join: the creator\'s signed answers, and other invites in the mailbox
   env.mailbox.deposit(pending.material.rendezvous, env.self, result(pending, 'pending_approval'))
   // Signed by the wrong key: ignored.
   env.mailbox.deposit(crypto.keyPair(), env.self, result(full, 'declined'))
-  const friend = crypto.keyPair()
+  // A stranger's direct invite is only noted: its core is never read.
+  const stranger = crypto.keyPair()
+  env.mailbox.deposit(stranger, env.self, { type: 'direct_invite', conversationId: 'c0', senderKey: hex(stranger.publicKey), senderDisplayName: 'Old chat', localCoreKey: hex(crypto.randomBytes(32)) })
   const core = hex(crypto.randomBytes(32))
   env.mailbox.deposit(friend, env.self, { type: 'direct_invite', conversationId: 'c1', senderKey: hex(friend.publicKey), senderDisplayName: 'Kai', localCoreKey: core })
   await until(() => env.s._snapshot().links.every(l => l.status !== 'requested'), { what: 'the answers' })
   assert.deepEqual(env.s._snapshot().links.map(l => l.status), ['full', 'pending_approval'])
   await until(() => env.recovery.runs.length, { what: 'the direct invite\'s core' })
-  assert.deepEqual(env.recovery.runs[0], [{ contact: hex(friend.publicKey), keys: [core], mine: false, group: null }])
-  assert.deepEqual(env.s._snapshot().invites, [{ kind: 'direct', from: hex(friend.publicKey), name: 'Kai' }])
+  assert.deepEqual(env.recovery.runs.flat(), [{ contact: hex(friend.publicKey), keys: [core], mine: false, group: null }])
+  assert.deepEqual(env.s._snapshot().invites, [{ kind: 'direct', from: hex(stranger.publicKey), name: 'Old chat' }, { kind: 'direct', from: hex(friend.publicKey), name: 'Kai' }])
 })
 
 test('link-join: a junk entry anyone can deposit never stops the drain', async t => {
