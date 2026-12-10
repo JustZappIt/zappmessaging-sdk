@@ -344,6 +344,7 @@ class Messenger extends EventEmitter {
     }
     const verdict = ask ? await this.acceptInvite({ sender, invite }) : true
     if (!verdict) return true
+    if (invite.t === INVITE.REKEY && !this.states.has(invite.conv)) return this.deletion.refresh(sender, invite)
     // An invite to a conversation the user deleted, or one the app holds,
     // waits for the user: stored before the mailbox entry is acknowledged.
     const target = this.deletion.inviteTarget(sender, invite)

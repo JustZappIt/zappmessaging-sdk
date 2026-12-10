@@ -38,8 +38,9 @@
  * kept as pending (`v3/pending/<id>`, before the mailbox entry is acked) and
  * announced with 'invite-pending'. It opens only when the user accepts it
  * (acceptPending) or starts the DM again (startDirect); either clears the
- * tombstone. Re-keys and joins for a deleted group are acknowledged away,
- * and peer traffic can't reach it: it has no session and no open core.
+ * tombstone. Joins for a deleted group are acknowledged away; a re-key only
+ * moves a held invite to the new epoch (refresh). Peer traffic can't reach
+ * it: it has no session and no open core.
  *
  * Requests (SR M3) use the same store. When the app's `acceptInvite` answers
  * 'hold' for an invite that would open a new conversation, it is kept here
@@ -229,6 +230,25 @@ class Deletion {
       }
       if (!ids.includes(id)) await this.kv.put(PENDING_KEY, [...ids, id])
       this.m.emit('invite-pending', { conversationId: id, kind, from: sender, name, reason })
+      return true
+    })
+  }
+
+  /**
+   * A re-key from the owner of a group whose invite is held: the held invite
+   * moves to the new epoch, so accepting it later joins the current secret.
+   * Otherwise the invitee would join an epoch the owner has left, whose join
+   * the owner ignores, until the owner re-deposits the re-key (25 days).
+   */
+  refresh (sender, rekey) {
+    return this._serial(rekey.conv, async () => {
+      const p = await this.kv.get(PENDING_PREFIX + rekey.conv)
+      if (!p || p.kind !== 'group' || p.from !== sender || rekey.owner !== sender) return true
+      if (rekey.epoch <= (p.payload.epoch || 0) || !rekey.members.some(mem => mem.identity === this.m.self)) return true
+      const { past, ...invite } = rekey // an invitee was there for no earlier epoch
+      p.payload = { ...invite, t: INVITE.GROUP }
+      if (p.reason === 'request') p.size = JSON.stringify(p.payload).length
+      await this.kv.put(PENDING_PREFIX + rekey.conv, p)
       return true
     })
   }
