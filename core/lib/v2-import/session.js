@@ -62,6 +62,7 @@ const DEFAULTS = Object.freeze({
   fastWindowMs: 10 * MINUTE,
   recoverDelayMs: 2000, // cores named close together go in one run
   recoverRetryMs: MINUTE,
+  refusedRetryMs: 30 * 1000, // a link that wasn't over Nym: ask the source again after this
   rescanMs: 6 * 60 * MINUTE, // a core named again after this is read again
   maxContacts: 200,
   maxCores: 200,
@@ -252,6 +253,7 @@ class ImportSession extends EventEmitter {
     const call = nymOnlyCall(this._request, { signal: abort.signal, onMisroute: (err) => this._misrouted(err) })
     const source = nymOnlyLinks(this._links(), {
       timers: this.timers,
+      retryMs: this.options.refusedRetryMs,
       onLink: (open) => { this._nymLinks += open ? 1 : -1; this._emitStatus() },
       onRefused: () => { this._refused++; this._emitStatus() }
     })
