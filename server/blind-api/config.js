@@ -50,8 +50,9 @@ const DEFAULTS = Object.freeze({
   // are below, charged only once a request has proved something.
   maxRequestsPerMinute: 12000,
   // Holds for core keys the API has no record or stub of, charged after the
-  // writer's signature and proof of work. Renewals and acks of cores already
-  // held never touch it.
+  // writer's signature and proof of work. Releases of such cores (no proof
+  // of work) have their own bucket at this rate. Renewals and acks of cores
+  // already held never touch either.
   newCoresPerMinute: 1200,
   holdsPerCorePerMinute: 20,
   acksPerTokenPerMinute: 10,

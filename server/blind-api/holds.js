@@ -63,8 +63,11 @@ class HoldService {
       holds: new KeyedLimiter({ ratePerMinute: config.holdsPerCorePerMinute, now }),
       acksByToken: new KeyedLimiter({ ratePerMinute: config.acksPerTokenPerMinute, now }),
       acksByCore: new KeyedLimiter({ ratePerMinute: config.acksPerCorePerMinute, now }),
-      // One bucket for every core the API doesn't know yet (SR).
-      newCores: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: 1, now })
+      // One bucket for every core the API doesn't know yet (SR), and one
+      // for releases of such cores: a release needs no proof of work, so
+      // releases signed with throwaway keys must not spend the first holds'.
+      newCores: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: 1, now }),
+      newReleases: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: 1, now })
     }
   }
 
@@ -104,7 +107,7 @@ class HoldService {
     // of known cores never wait behind a flood of new ones.
     const fresh = !record && !stub
     if (parsed.tokens.length === 0) {
-      if (fresh && !this.limits.newCores.take('*')) throw this._limited('hold')
+      if (fresh && !this.limits.newReleases.take('*')) throw this._limited('hold')
       await this._purge(core, { seq: parsed.seq, aged: Math.max(record ? record.aged || 0 : 0, stub ? stub.floor || 0 : 0) }, 'released')
       return { ok: true, purged: true }
     }

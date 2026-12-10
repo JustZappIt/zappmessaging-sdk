@@ -166,3 +166,16 @@ test('SR: a flood of junk can\'t 429 known writers and recipients; new cores sha
   assert.deepEqual(statuses, [200, 200, 200, 429])
   assert.equal((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, w.core, { tokens: [a], seq: bp.clock.now() + 1 })) })).status, 200)
 })
+
+test('SR: releases of new cores, which need no proof of work, can\'t spend the new-core bucket', async t => {
+  const bp = await startRealBlindPeer(t, { api: { newCoresPerMinute: 3 } })
+  // Throwaway keys are free, and so is signing a release with one.
+  const releases = []
+  for (let i = 0; i < 4; i++) {
+    const junk = await writerCore(t, 1)
+    releases.push((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, junk.core, { tokens: [], budget: 0, pow: false })) })).status)
+  }
+  assert.deepEqual(releases, [200, 200, 200, 429], 'releases of new cores have a bucket of their own')
+  const honest = await writerCore(t, 1)
+  assert.equal((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, honest.core, { tokens: [crypto.randomBytes(32)] })) })).status, 200)
+})

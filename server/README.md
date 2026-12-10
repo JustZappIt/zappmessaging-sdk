@@ -65,7 +65,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_API_HOST_CAPS` | none | Per-address overrides, `ip=size,…`, for addresses that front many users: the web app's dht-relay (and the connection relay, if relayed connections reach the blind peer from its address). Never Nym exits: web replication arrives through the dht-relay, so an exit here only lifts the cap for UDP tunnelled through a Nym IP-router exit. Such an address carries web traffic only: it may register held cores (bounded by their holds' budgets and proof of work, and not charged to its cap) and no v2 core at all, since the web never registers one. Don't list an address phones connect through |
 | `BLIND_API_MAX_HELD_CORES` | `250000` | v3 holds at once (503 past it) |
 | `BLIND_API_MAX_RPM` | `12000` | Overload guard over every request, before any check. Not a fairness limit: every web user shares the Nym exits and the relay, so a ceiling near honest load lets one client 429 them all. Keep it at or below a tenth of the history nonce table (125,000) |
-| `BLIND_API_NEW_CORES_RPM` | `1200` | Holds for cores the API has no record or stub of, charged after the signature and proof of work; renewals and acks of held cores never wait on it |
+| `BLIND_API_NEW_CORES_RPM` | `1200` | Holds for cores the API has no record or stub of, charged after the signature and proof of work; releases of such cores, which carry no proof of work, have a bucket of their own at the same rate. Renewals and acks of held cores never wait on either |
 | `BLIND_API_HISTORY_RPM` | `10` | Signed history-listing requests per identity per minute |
 | `BLIND_API_SWEEP_INTERVAL_MS` | 1 hour | Retention sweep period |
 
