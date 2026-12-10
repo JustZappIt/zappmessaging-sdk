@@ -18,6 +18,7 @@ const hold = require('../lib/v3/hold')
 const { purgeStoredCore, storedDiscoveryKey } = require('../lib/v3/core-purge')
 const { DELETED_PREFIX, DELETING_KEY } = require('../lib/v3/deletion')
 const { PingScheduler } = require('../lib/v3/ping-scheduler')
+const { MemoryKV } = require('../lib/v3/memory-kv')
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -111,6 +112,33 @@ test('delete: a DM is gone for good, across a restart, and the contact\'s traffi
   assert.equal(a2.messenger.conversation(conv), null)
   assert.deepEqual(a2In, [])
   assert.deepEqual(await stored(a2.store, keys), [])
+})
+
+test('delete: a crash between its first two writes leaves it either done at the next start or not begun', { timeout: 90000 }, async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  for (const failing of [DELETED_PREFIX, DELETING_KEY]) {
+    const inner = new MemoryKV()
+    let crash = true
+    const kv = {
+      get: (k) => inner.get(k),
+      del: (k) => inner.del(k),
+      put: async (k, v) => {
+        if (crash && k.startsWith(failing)) throw new Error('crash')
+        return inner.put(k, v)
+      }
+    }
+    const a = await h.createPeer({ kv })
+    const b = await h.createPeer()
+    const conv = await a.messenger.startDirect(b.hex)
+    await assert.rejects(a.messenger.deleteConversation(conv), /crash/)
+    crash = false
+    const a2 = await restart(h, a)
+    const tombstone = !!(await inner.get(DELETED_PREFIX + conv))
+    const there = !!a2.messenger.conversation(conv)
+    assert.equal(there, !tombstone, failing + ': conversation ' + (there ? 'back' : 'gone') + ', tombstone ' + tombstone)
+    assert.deepEqual(await inner.get(DELETING_KEY) || [], [])
+  }
 })
 
 test('delete: a new invite from the same contact is held as pending until the user accepts it', { timeout: 90000 }, async (t) => {

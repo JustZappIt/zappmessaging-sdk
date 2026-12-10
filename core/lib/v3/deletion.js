@@ -5,9 +5,10 @@
  * delete action and W8's retention pass call it).
  *
  * messenger.deleteConversation(id):
- *  1. A tombstone `v3/deleted/<id>` is written first, and the id is listed in
- *     `v3/deleting` until every step below is done. A restart in the middle
- *     runs the rest again at ready(); every step is idempotent.
+ *  1. The id is listed in `v3/deleting` first, then a tombstone
+ *     `v3/deleted/<id>` is written; the id stays listed until every step
+ *     below is done. A restart in the middle runs the rest again at ready()
+ *     (writing the tombstone if it wasn't yet); every step is idempotent.
  *  2. The conversation leaves memory at once: it goes offline, its session
  *     closes, and anything still running with its state (a send, a hold on
  *     its way, a catch-up, a re-key, a core being read) finds
@@ -80,7 +81,10 @@ class Deletion {
   async resume () {
     for (const id of await this.interrupted()) {
       this.gone.add(id)
-      await this._serial(id, () => this._finish(id)).catch(err => this.m.emit('warning', err))
+      await this._serial(id, async () => {
+        await this._tombstone(id) // a crash may have come before it was written
+        await this._finish(id)
+      }).catch(err => this.m.emit('warning', err))
     }
   }
 
@@ -93,12 +97,18 @@ class Deletion {
     if (!ID.test(id)) return Promise.reject(new Error('v3: bad conversation id'))
     return this._serial(id, async () => {
       this.gone.add(id)
-      if (!(await this.kv.get(DELETED_PREFIX + id))) await this.kv.put(DELETED_PREFIX + id, { at: this.m.now() })
+      // Listed first: ready() skips a listed id and finishes its delete, so a
+      // crash after this write can't bring the conversation back.
       const deleting = await this.interrupted()
       if (!deleting.includes(id)) await this.kv.put(DELETING_KEY, [...deleting, id])
+      await this._tombstone(id)
       await this._dropPending(id)
       await this._finish(id)
     })
+  }
+
+  async _tombstone (id) {
+    if (!(await this.kv.get(DELETED_PREFIX + id))) await this.kv.put(DELETED_PREFIX + id, { at: this.m.now() })
   }
 
   async _finish (id) {
