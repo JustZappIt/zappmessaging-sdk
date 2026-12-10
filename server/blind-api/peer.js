@@ -164,13 +164,19 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
    * key and per referrer. Such a core is still mirrored, without the
    * referrer, so a flood aimed at one identity can't stop phones' offline
    * delivery to it.
+   *
+   * A new record also costs its host newRecordBytes of the daily byte cap.
+   * A core registered without a hold is mirrored as v2, with no proof of
+   * work or budget, and records are not counted in bytesAllocated, so
+   * without this charge one host could mint records without limit.
    */
-  async function noteV2 (hex, stream, referrer) {
+  async function noteV2 (hex, stream, referrer, host) {
     lastRegistered.set(hex, now())
     const tomb = await state.get('t', hex)
     if (tomb && now() - tomb.lastSeen > 60 * 60 * 1000) await state.put('t', hex, { lastSeen: now() })
-    if (!referrer) return true
     if (await db.getCoreRecord(keyOf(hex))) return true
+    hostBytes.add(host, config.newRecordBytes)
+    if (!referrer) return true
     return referrerByKey.take(hexOf(stream.remotePublicKey || b4a.alloc(32))) && referrerByReferrer.take(hexOf(referrer))
   }
 
@@ -185,7 +191,7 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
       metrics.inc('addHeld')
       return original.addCore.call(blindPeer, stream, { key: record.key, priority: 0, announce: false, referrer: null })
     }
-    if (!(await noteV2(hex, stream, record.referrer))) {
+    if (!(await noteV2(hex, stream, record.referrer, host))) {
       metrics.inc('referrerStripped')
       record = { ...record, referrer: null }
     }
@@ -201,13 +207,15 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
     for (const core of request.cores || []) {
       const hex = hexOf(core.key)
       const kind = await classify(hex)
-      if (kind === 'stub') {
+      if (overCap(host)) {
+        metrics.inc('addRefused.host-cap') // the batch's own new records used up the cap
+      } else if (kind === 'stub') {
         metrics.inc('addRefused.no-hold')
       } else if (kind === 'held') {
         await prepareHeld(hex)
         metrics.inc('addHeld')
         heldCores.push(core)
-      } else if (await noteV2(hex, stream, request.referrer)) {
+      } else if (await noteV2(hex, stream, request.referrer, host)) {
         v2Cores.push(core)
       } else {
         metrics.inc('referrerStripped')

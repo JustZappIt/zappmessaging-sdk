@@ -137,6 +137,24 @@ test('eviction of a held core leaves a stub, so its hold must be renewed', async
   await assert.rejects(bp.post('v3/blind/hold', first), e => /replayed/.test(e.message))
 })
 
+test('v2 path without a hold: each new record costs its host, so one host can\'t mint records without limit', async t => {
+  const bp = await startRealBlindPeer(t, { api: { hostDailyBytes: 200 * KB, newRecordBytes: 64 * KB } })
+  const link = await bp.connect({ keyPair: crypto.keyPair(), host: '10.0.0.5' })
+  const keys = []
+  for (let i = 0; i < 4; i++) {
+    keys.push(crypto.randomBytes(32))
+    await link.addCore(keys[i])
+  }
+  await assert.rejects(link.addCore(crypto.randomBytes(32)), e => /host-cap/.test(e.cause && e.cause.message))
+  assert.equal(await bp.blindPeer.db.getCoreRecord(keys[3]) !== null, true)
+  // Another host is unaffected, and re-registering a known core costs nothing.
+  const other = await bp.connect({ keyPair: crypto.keyPair(), host: '10.0.0.6' })
+  await other.addCore(keys[0])
+  await other.addCore(keys[0])
+  await other.addCore(crypto.randomBytes(32))
+  assert.equal(bp.api.peer.hostBytes('10.0.0.6'), 64 * KB)
+})
+
 test('planted history: new records under a victim referrer are rate limited per session key and per referrer, and still mirrored', async t => {
   const bp = await startRealBlindPeer(t, { api: { referrerAddsPerKeyPerHour: 3, referrerAddsPerReferrerPerHour: 5 } })
   const victim = crypto.keyPair().publicKey

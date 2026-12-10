@@ -36,6 +36,9 @@ const DEFAULTS = Object.freeze({
   maxHeldCores: 250000,
   maxStubs: 2000000,
   hostDailyBytes: 200 * MB,
+  // What a new v2 record costs its host against that cap (3,125 a day at the
+  // defaults; a phone makes a few).
+  newRecordBytes: 64 * 1000,
   // Hosts that front many users (the web app's dht-relay): their own cap.
   // Not Nym exits: web replication reaches the blind peer through the relay,
   // so an exit's address here would only raise the cap for raw UDP tunnelled
