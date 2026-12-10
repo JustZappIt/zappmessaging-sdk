@@ -41,7 +41,8 @@ const pushToken = require('./push-token')
 const { PingScheduler } = require('./ping-scheduler')
 
 const STATE_KEY = 'v3/push-client'
-const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
 const TOKEN_TTL_MS = 30 * DAY_MS
 const MAX_PENDING_REVOCATIONS = 1024
 const MAX_RETIRED = 8
@@ -190,7 +191,10 @@ class PushClient {
     if (!sub) return null
     const tokenId = b4a.alloc(pushToken.TOKEN_ID_BYTES)
     sodium.randombytes_buf(tokenId)
-    const expiresAt = Math.floor((this.now() + sub.ttl) / 1000) * 1000
+    // Rounded down to the hour: the server reads every token's expiry, and a
+    // to-the-second one would date its minting and group the tokens minted
+    // together (one conversation's members) for it.
+    const expiresAt = Math.floor((this.now() + sub.ttl) / HOUR_MS) * HOUR_MS
     const token = pushToken.mint({ id: fromB64url(sub.id), tokenKey: fromB64url(sub.tokenKey), tokenId, expiresAt })
     return { token, expiresAt }
   }
