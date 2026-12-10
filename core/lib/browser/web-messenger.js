@@ -8,7 +8,7 @@
  *     storage: { key, name?, indexedDB?, locks?, onerror? },
  *     relay: { links: () => new RelayConnection({ url, route, open, onChange }) },
  *     http: { request: (req) => transport.request(req) },
- *     blindPeer: { publicKey },                   // optional; null runs without one
+ *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp: the hold PoW (M8 pow.js)
  *     sessions: { max: 4 }                        // conversations online at once
  *   })
  *   await web.open({ onprogress })                // lazily, when chats are first needed

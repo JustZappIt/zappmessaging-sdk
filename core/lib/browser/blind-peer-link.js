@@ -12,15 +12,20 @@
  *   the blind peer can group conversations by connection (re-audit N7).
  *   A link doesn't come back by itself: delivery and catch-up open a new one
  *   when they need it, so a lost link just ends.
- * - `addCore(coreKey, length)` is blind-peering's add-core: one
- *   `@blind-peer/cores` message on the link's 'blind-peer' Protomux channel
- *   (blind-peer-muxer, as blind-peering 2.4.1 sends it). The blind peer then
- *   pulls the core over the same stream, which the core already replicates
- *   on; it accepts a v3 core only after a valid hold (M8).
+ * - `addCore(coreKey)` is the blind peer's `add-core` RPC (protomux-rpc,
+ *   blind-peer-wire.js). It resolves with the blind peer's CoreRecord, or
+ *   rejects when the blind peer refuses: no hold yet, the core was purged,
+ *   or the host is over its cap (`err.refused`: 'no-hold', 'host-cap'). The
+ *   batch `@blind-peer/cores` message would be dropped silently instead, so
+ *   it isn't used (M8). The blind peer then pulls the core over the same
+ *   stream, which the core already replicates on. Hold before add-core: the
+ *   delivery code does, and re-holds when an add-core is refused.
  */
 
 const b4a = require('b4a')
-const BlindPeerMuxer = require('blind-peer-muxer')
+const c = require('compact-encoding')
+const ProtomuxRPC = require('protomux-rpc')
+const { AddCoreEncoding } = require('./blind-peer-wire')
 const RelayDHT = require('@zapp/dht-relay')
 const RelayStream = require('@zapp/dht-relay/ws')
 
@@ -46,7 +51,7 @@ function relayBlindPeer ({ publicKey, links, post, stamp = null, timers, openTim
     const source = links()
     return new Promise((resolve, reject) => {
       let settled = false
-      let current = null // { dht, stream, channel }
+      let current = null // { dht, stream, rpc }
       let closing = null
       let remove = noop
 
@@ -78,8 +83,8 @@ function relayBlindPeer ({ publicKey, links, post, stamp = null, timers, openTim
         const dht = new RelayDHT(new RelayStream(true, socket), { keyPair, custodial: false })
         const stream = dht.connect(publicKey, { keyPair })
         stream.on('error', noop)
-        const channel = new BlindPeerMuxer(stream)
-        current = { dht, stream, channel }
+        const rpc = new ProtomuxRPC(stream, { id: publicKey, valueEncoding: c.none })
+        current = { dht, stream, rpc }
         stream.opened.then((ok) => {
           if (!ok || stream.destroying || stream.destroyed) return fail(new Error('blind peer: connection failed'))
           if (settled) return
@@ -87,10 +92,7 @@ function relayBlindPeer ({ publicKey, links, post, stamp = null, timers, openTim
           t.clearTimeout(timer)
           resolve({
             stream,
-            addCore: async (coreKey, length = 0) => {
-              if (stream.destroying || stream.destroyed) throw new Error('blind peer: link closed')
-              channel.addCores({ priority: 0, referrer: null, announce: false, cores: [{ key: coreKey, length }] })
-            },
+            addCore: (coreKey) => addCore(rpc, stream, coreKey),
             close
           })
         }, fail)
@@ -111,4 +113,26 @@ function relayBlindPeer ({ publicKey, links, post, stamp = null, timers, openTim
   return { publicKey, post, connect, stamp }
 }
 
-module.exports = { relayBlindPeer }
+/** One add-core request; a refusal rejects with `err.refused` set. */
+async function addCore (rpc, stream, coreKey) {
+  if (stream.destroying || stream.destroyed) throw new Error('blind peer: link closed')
+  try {
+    return await rpc.request('add-core', { key: coreKey, referrer: null, priority: 0, announce: false }, AddCoreEncoding)
+  } catch (err) {
+    const reason = refusal(err)
+    if (!reason) throw err
+    const refused = new Error('blind peer: add-core refused: ' + reason)
+    refused.refused = reason
+    refused.cause = err
+    throw refused
+  }
+}
+
+/** The blind peer's reason, from an RPC REQUEST_ERROR ('add-core refused: <reason>'). */
+function refusal (err) {
+  const text = [err && err.cause && err.cause.message, err && err.message].filter(Boolean).join(' ')
+  const m = /add-core refused: ([a-z-]+)/.exec(text)
+  return m ? m[1] : null
+}
+
+module.exports = { relayBlindPeer, addCore, refusal }
