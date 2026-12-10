@@ -9,7 +9,7 @@
  *     publicKey,                    // the blind peer's Noise key (Buffer)
  *     post (path, body) → Promise<Object>
  *                                   // HTTPS on the blind-peer host: v3/blind/hold, v3/blind/ack.
- *                                   // Rejects on failure; err.status 4xx means refused.
+ *                                   // Rejects on failure; err.status 4xx (not 429) means refused.
  *     connect ({ keyPair }) → Promise<link>
  *                                   // a replication link to the blind peer under keyPair:
  *                                   // { stream, addCore (coreKey) → Promise, close () → Promise }
@@ -90,7 +90,10 @@ class BlindPeerClient {
     return end
   }
 
-  /** True when an error from `post` means the server refused (don't retry). 429 is retried. */
+  /**
+   * True when an error from `post` means the server refused (don't retry).
+   * 429 is a rate limit, not a refusal: retried like a network error.
+   */
   static refused (err) {
     return !!err && Number.isInteger(err.status) && err.status >= 400 && err.status < 500 && err.status !== 429
   }
