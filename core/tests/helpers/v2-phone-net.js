@@ -16,8 +16,9 @@
  *   manager's core keys, and the host's HTTPS stack (the phones' mailbox
  *   transport hands its JSON to the host, which here is fetch()).
  *
- * Every JSON frame a phone receives is recorded by sender, so a test can
- * show the session sent none. Nothing touches the public DHT or a live
+ * Every JSON frame a phone receives is recorded by sender, and every byte
+ * of every connection too, so a test can show the session sent nothing but
+ * pongs. The relay also records whom its clients connect to. Nothing touches the public DHT or a live
  * server.
  *
  * Driven over the child IPC channel: start() returns { url, mailbox, call(cmd, args), stop() }.
@@ -65,7 +66,7 @@ async function main () {
   const testnet = await createTestnet(3, { host: '127.0.0.1' })
   const dht = new DHT({ bootstrap: testnet.bootstrap, host: '127.0.0.1' })
   await dht.ready()
-  const relayed = { announces: 0, listens: 0, lookups: [] }
+  const relayed = { announces: 0, listens: 0, unannounces: 0, lookups: [], connects: [] }
   const wrap = (name, fn) => {
     const original = dht[name].bind(dht)
     dht[name] = (...args) => { fn(...args); return original(...args) }
@@ -73,6 +74,8 @@ async function main () {
   wrap('announce', () => { relayed.announces++ })
   wrap('lookup', (topic) => { relayed.lookups.push(hex(topic)) })
   wrap('createServer', () => { relayed.listens++ })
+  wrap('lookupAndUnannounce', () => { relayed.unannounces++ })
+  wrap('connect', (publicKey) => { relayed.connects.push(hex(publicKey)) })
 
   const sockets = new Set()
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -112,6 +115,7 @@ async function main () {
     cores.setKeyContext({ getIdentityKeyPair: () => keyPair, getConversation: id => store.conversations.get(id) || null })
     await cores.initialize()
     const received = [] // { from, type, id } for every JSON frame
+    const wire = new Map() // from -> every byte that peer wrote on the connection, decrypted
     let handler = null
     const p2p = new P2PManager({
       // The phone's own Hyperswarm, on loopback (o.relayThrough, the
@@ -141,11 +145,12 @@ async function main () {
         socket.on('close', () => console.error('[' + name + '] closed ' + hex(info.publicKey).slice(0, 8)))
         socket.on('error', (e) => console.error('[' + name + '] error ' + e.message))
       }
+      const from = hex(info.publicKey)
+      socket.on('data', (data) => { wire.set(from, b4a.concat([wire.get(from) || b4a.alloc(0), data])) })
       handleConnection(socket, info)
       const framed = p2p.framedSockets && p2p.framedSockets.get(socket)
       if (!framed || typeof framed.onMessage !== 'function') return
       const onMessage = framed.onMessage
-      const from = hex(info.publicKey)
       framed.onMessage = (message) => {
         received.push({ from, type: message && message.type ? String(message.type) : 'message', id: message && message.id })
         return onMessage(message)
@@ -163,7 +168,7 @@ async function main () {
     process.stdin.removeAllListeners('data')
     process.stdin.pause()
     await p2p.start(keyPair)
-    phones.set(name, { name, keyPair, self, p2p, handler, store, cores, received })
+    phones.set(name, { name, keyPair, self, p2p, handler, store, cores, received, wire })
     return { publicKey: self }
   }
 
@@ -213,6 +218,15 @@ async function main () {
     async received ({ name, from = null }) {
       return { frames: get(name).received.filter(r => !from || r.from === from) }
     },
+    /** Every byte `from` wrote to this phone, as hex (any frame type, not only JSON). */
+    async wire ({ name, from }) {
+      return { bytes: hex(get(name).wire.get(from) || b4a.alloc(0)) }
+    },
+    /** The phone's 45 s heartbeat, now: a ping on every connection. */
+    async heartbeat ({ name }) {
+      get(name).p2p._runHeartbeat()
+      return {}
+    },
     async pending ({ name, conversationId }) {
       return { pending: (get(name).p2p.pendingMessages.get(conversationId) || []).length }
     },
@@ -229,7 +243,7 @@ async function main () {
       return {}
     },
     async relayed () {
-      return { announces: relayed.announces, listens: relayed.listens, lookups: [...relayed.lookups], clients: sockets.size }
+      return { ...relayed, lookups: [...relayed.lookups], connects: [...relayed.connects], clients: sockets.size }
     }
   }
 

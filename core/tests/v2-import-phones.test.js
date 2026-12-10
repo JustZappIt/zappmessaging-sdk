@@ -26,6 +26,7 @@ const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const { RelayLinks, ImportSession } = require('../browser')
 const { fakeRecovery, clocks, until, hex, DAY } = require('./helpers/import-fakes')
+const { PONG } = require('../lib/v2-import/receiver')
 
 const SEED = { me: 1, ana: 2, cy: 3, ben: 4 }
 const seeded = (n) => crypto.keyPair(b4a.alloc(32, n))
@@ -78,6 +79,15 @@ async function network (t) {
 
 const texts = (w) => w.imported.flatMap(i => i.records.map(r => r.content))
 
+/** Every byte the session wrote to `name`'s phone is a whole pong (and there may be none). */
+async function onlyPongs (net, name, from, { atLeast = 0 } = {}) {
+  const { bytes } = await net.call('wire', { name, from })
+  assert.ok(bytes.length >= atLeast * 10, 'at least ' + atLeast + ' pongs')
+  const pong = b4a.toString(b4a.from(PONG), 'hex')
+  assert.equal(bytes.length % pong.length, 0, 'whole frames')
+  for (let i = 0; i < bytes.length; i += pong.length) assert.equal(bytes.slice(i, i + pong.length), pong, 'a pong, and nothing else')
+}
+
 test('H3: a contact\'s phone comes online; queued and live messages and its core come in; nothing goes back; 7 days, never again', { timeout: 120000 }, async t => {
   const net = await network(t)
   const me = hex(seeded(SEED.me).publicKey)
@@ -107,8 +117,15 @@ test('H3: a contact\'s phone comes online; queued and live messages and its core
   const relayed = await net.call('relayed')
   assert.equal(relayed.announces, 0)
   assert.equal(relayed.listens, 0)
+  assert.equal(relayed.unannounces, 0)
   assert.ok(relayed.lookups.includes(dm.topic), 'the DM topic was looked up')
+  assert.ok(relayed.lookups.every(topic => topic === dm.topic), 'and nothing else')
+  assert.ok(relayed.connects.length > 0 && relayed.connects.every(k => k === ana), 'it dialled only the contact')
+  // The phone's heartbeat pings: each gets a pong, and that is all that comes back.
+  await net.call('heartbeat', { name: 'ana' })
+  await until(async () => (await net.call('wire', { name: 'ana', from: me })).bytes.length >= 10, { timeout: 10000, what: 'a pong' })
   assert.deepEqual((await net.call('received', { name: 'ana', from: me })).frames, [])
+  await onlyPongs(net, 'ana', me, { atLeast: 1 })
   assert.equal((await net.call('pending', { name: 'ana', conversationId: dm.conversationId })).pending, 3, 'the phone still holds them for the real app')
   assert.ok(w.calls.every(c => c.cls === 'v2-import'))
 
@@ -159,8 +176,12 @@ test('H5: a link to someone else\'s group; the creator admits; the group\'s phon
   // Nothing the session did reached a phone as a frame, and nothing was announced.
   assert.deepEqual((await net.call('received', { name: 'cy', from: me })).frames, [])
   assert.deepEqual((await net.call('received', { name: 'ben', from: me })).frames, [])
+  await onlyPongs(net, 'cy', me)
+  await onlyPongs(net, 'ben', me)
   const relayed = await net.call('relayed')
-  assert.equal(relayed.announces + relayed.listens, 0)
+  assert.equal(relayed.announces + relayed.listens + relayed.unannounces, 0)
+  assert.ok(relayed.lookups.every(topic => topic === group.topic), 'only the group topic was looked up')
+  assert.ok(relayed.connects.every(k => k === cy || k === ben), 'it dialled only members')
 
   // The user's own group link: their phone drops the request; the session keeps waiting.
   const mine = await net.call('phone', { name: 'old', seed: SEED.me })
