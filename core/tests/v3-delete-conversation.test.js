@@ -114,6 +114,32 @@ test('delete: a DM is gone for good, across a restart, and the contact\'s traffi
   assert.deepEqual(await stored(a2.store, keys), [])
 })
 
+test('delete: cores the state no longer lists (rotated past the previous cap) are purged too', { timeout: 90000 }, async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  const { a, b, conv } = await dmPair(h)
+  await until(() => a.messenger.session(conv)?.peers.has(b.hex), { what: 'DM connection' })
+  const aIn = inbox(a.messenger)
+  await b.messenger.send(conv, { text: 'oldest' })
+  await until(() => aIn.length === 1, { what: 'first message' })
+  const oldest = aIn[0].coreKey
+
+  // b rotates past MAX_PREVIOUS_CORES: a's state drops its oldest core.
+  for (let i = 0; i < 5; i++) {
+    await b.messenger.rotateCore(conv)
+    const current = b.messenger.conversation(conv).members.get(b.hex).current.key
+    await until(() => a.messenger.conversation(conv).members.get(b.hex).current?.key === current, { what: 'rotation ' + (i + 1) })
+  }
+  assert.ok(!a.messenger.conversation(conv).allCores().some(c => c.key === oldest), 'dropped from the state')
+  assert.deepEqual(await stored(a.store, [oldest]), [oldest], 'still stored, with the message on it')
+
+  // After a restart nothing tracks it any more; the delete must still find it.
+  const a2 = await restart(h, a)
+  await a2.messenger.deleteConversation(conv)
+  assert.deepEqual(await stored(a2.store, [oldest]), [])
+  assert.deepEqual(mentions(a2.kv, [conv, oldest]), [DELETED_PREFIX + conv])
+})
+
 test('delete: a crash between its first two writes leaves it either done at the next start or not begun', { timeout: 90000 }, async (t) => {
   const h = await createHarness()
   t.after(() => h.teardown())

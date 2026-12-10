@@ -20,8 +20,8 @@
  *     revoked, and those they gave us forgotten.
  *  4. Its cores are closed and purged through the storage seam (M6's
  *     purgeCore in the browser, core-purge.js on Node and Bare): every core
- *     the state knows, the cores delivery still tracked, and our earlier
- *     writer cores found by name.
+ *     the state knows or has dropped (state.dropped), the cores delivery
+ *     still tracked, and our earlier writer cores found by name.
  *  5. Its state, its index entry and its read cursors are deleted.
  *
  * Local only, groups included. v3 has no "leave": membership records count
@@ -136,7 +136,7 @@ class Deletion {
     await m.online.close(id)
     await m._closeSession(id)
 
-    const keys = new Set(state.allCores().map(c => c.key))
+    const keys = new Set([...state.allCores().map(c => c.key), ...state.dropped])
     for (const rec of m.delivery.records.values()) if (rec.conv === id) keys.add(rec.core)
     // Releases are signed here, while our cores are still open, and sent after the purge.
     const release = await this.retire(state)

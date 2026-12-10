@@ -80,6 +80,17 @@ test('a new current core moves the old one to previous, and the roster hash foll
   assert.ok(!b4a.equals(mid, state.rosterHash()))
 })
 
+test('cores that leave the state (past the previous cap, a removed member\'s) are kept in dropped', () => {
+  const state = group()
+  for (let i = 1; i <= 6; i++) state.setCore(hex(alice), records.signCoreBinding(alice, state.ctx, corePair(i)))
+  // current 6, previous 5..2: core 1 fell off the list.
+  assert.deepEqual(state.dropped, [coreKeyHex(1)])
+  state.setCore(hex(bob), records.signCoreBinding(bob, state.ctx, corePair(7)))
+  assert.ok(state.removeMember(hex(bob)))
+  assert.deepEqual(state.dropped, [coreKeyHex(1), coreKeyHex(7)])
+  assert.deepEqual(ConversationState.fromJSON(JSON.parse(JSON.stringify(state.toJSON()))).dropped, state.dropped)
+})
+
 test('group-state order is by identity, whatever the arrival order', () => {
   const a = group()
   const b = new ConversationState({ id: 'x', kind: 'group', secret: kdf.groupSecret(groupId), self: hex(bob), owner: hex(owner), groupId: b4a.toString(groupId, 'hex') })
