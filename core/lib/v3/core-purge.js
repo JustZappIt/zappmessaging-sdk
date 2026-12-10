@@ -85,6 +85,9 @@ async function settleCore (core) {
       return // a lock destroyed meanwhile: the core closed
     }
   }
+  // The write we waited for handed its lock to us, so its idle check saw the
+  // core busy; check again, or the store never closes an idle core.
+  if (typeof core.checkIfIdle === 'function') core.checkIfIdle()
 }
 
 /** The discovery key stored under a core name of this store, or null (nothing is created). */
