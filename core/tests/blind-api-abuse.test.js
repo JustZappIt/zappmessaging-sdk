@@ -135,8 +135,8 @@ test('eviction of a held core leaves a stub, so its hold must be renewed', async
     await bp.blindPeer.flush()
     return bp.api.metrics().counters.evictedHeld > 0
   })
-  await until(async () => (await bp.api.state.get('s', w.key)) !== null)
-  assert.equal(await bp.api.state.get('h', w.key), null)
+  // evicted() writes the stub first, then drops the hold: wait for both.
+  await until(async () => (await bp.api.state.get('s', w.key)) !== null && (await bp.api.state.get('h', w.key)) === null)
   assert.equal(bp.api.holds.held.has(w.key), false)
   await assert.rejects(bp.post('v3/blind/hold', first), e => /replayed/.test(e.message))
 })
