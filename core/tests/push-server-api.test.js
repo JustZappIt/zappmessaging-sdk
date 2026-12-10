@@ -115,6 +115,13 @@ test('ping: one empty-body push with VAPID, TTL 3600 and Topic msg', async (t) =
   assert.ok(crypto.verify('sha256', Buffer.from(h + '.' + c), { key: pub, dsaEncoding: 'ieee-p1363' }, Buffer.from(s, 'base64url')))
 })
 
+test('vapid: the JWT cache stays bounded however many push-service hosts there are', () => {
+  const { VapidKey } = require('../../server/push/vapid')
+  const key = VapidKey.generate()
+  for (let i = 0; i < 1000; i++) key.authorization('https://h' + i + '.notify.windows.com/w/x', SUBJECT, Date.now())
+  assert.ok(key._jwts.size <= 256, 'wildcard hosts must not grow the cache without bound: ' + key._jwts.size)
+})
+
 test('ping: a dead token is answered 410; a malformed one 400', async (t) => {
   const p = await setup(t)
   const reg = (await p.register('dev1')).json

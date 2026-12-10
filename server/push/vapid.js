@@ -16,6 +16,7 @@ const fs = require('fs')
 
 const JWT_LIFETIME_S = 12 * 60 * 60 // RFC 8292 §2: at most 24 hours
 const JWT_REUSE_S = 60 * 60 // re-sign when less than this is left
+const MAX_CACHED_JWTS = 256
 
 function b64url (buf) {
   return Buffer.from(buf).toString('base64url')
@@ -65,7 +66,9 @@ class VapidKey {
       const input = header + '.' + claims
       const sig = crypto.sign('sha256', Buffer.from(input), { key: this.privateKey, dsaEncoding: 'ieee-p1363' })
       cached = { jwt: input + '.' + b64url(sig), exp }
-      // Push-service origins are an allowlist, so this map stays small.
+      // The allowlist has wildcard hosts (.push.apple.com, .notify.windows.com),
+      // so a registrant can make the audiences many: keep the cache bounded.
+      if (this._jwts.size >= MAX_CACHED_JWTS) this._jwts.clear()
       this._jwts.set(audience, cached)
     }
     return 'vapid t=' + cached.jwt + ', k=' + this.publicKeyText
