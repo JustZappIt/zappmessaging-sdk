@@ -46,11 +46,16 @@ function inbox (messenger) {
 const FAST = {
   delivery: { checkMs: 1500, resumeDelayMs: 800, tickMs: 200, linkLingerMs: 500 },
   catchUp: { appearMs: 1500, settleMs: 8000, gapMinMs: 50, gapMaxMs: 300 },
-  rekey: { graceMs: 300, resendMinMs: 1000, resendMaxMs: 4000, retryMs: 500 }
+  rekey: { graceMs: 300, resendMinMs: 1000, resendMaxMs: 4000, retryMs: 500 },
+  ackDelay: () => 50 + Math.floor(Math.random() * 200)
 }
 
-/** W7's transport.request, in-process: route classes checked, JSON over bytes. */
-function fakeTransport (server) {
+/**
+ * W7's transport.request: route classes checked, JSON over bytes. Mailbox
+ * classes go to the in-process mailbox; hold and ack over real HTTP to the
+ * blind peer's API (the child process), when there is one.
+ */
+function fakeTransport (server, blindHttp = null) {
   const calls = []
   async function request ({ cls, path, method, headers, body }) {
     calls.push({ cls, path })
@@ -58,6 +63,10 @@ function fakeTransport (server) {
     assert.equal(headers['content-type'], 'application/json')
     const route = path.slice(1)
     assert.equal(ROUTE_CLASSES[route], cls, 'route ' + route + ' under its own class')
+    if (cls === 'hold' || cls === 'ack') {
+      const res = await fetch(blindHttp + path, { method, headers, body })
+      return { status: res.status, headers: [...res.headers], body: new Uint8Array(await res.arrayBuffer()) }
+    }
     try {
       const out = await server.post(route, JSON.parse(body))
       return { status: 200, headers: [], body: new Uint8Array(b4a.from(JSON.stringify(out || {}))) }
@@ -68,10 +77,10 @@ function fakeTransport (server) {
   return { request, calls }
 }
 
-async function setup (t) {
-  const relay = await net.start()
+async function setup (t, { blindPeer = false } = {}) {
+  const relay = await net.start({ blindPeer })
   const server = new FakeMailboxServer()
-  const transport = fakeTransport(server)
+  const transport = fakeTransport(server, relay.blindPeer && relay.blindPeer.http)
   const webs = []
   t.after(async () => {
     for (const w of webs) await w.close().catch(() => {})
@@ -94,6 +103,7 @@ async function setup (t) {
       storage: { key, indexedDB, locks: null },
       relay: { links },
       http: { request: transport.request },
+      blindPeer: relay.blindPeer ? { publicKey: b4a.from(relay.blindPeer.publicKey, 'hex') } : null,
       sessions: { max },
       now,
       options: FAST
@@ -117,9 +127,9 @@ async function setup (t) {
   return { relay, server, transport, browser }
 }
 
-async function dmPair (env_) {
-  const a = env_.browser()
-  const b = env_.browser()
+async function dmPair (env_, { a: aOpts, b: bOpts } = {}) {
+  const a = env_.browser(aOpts)
+  const b = env_.browser(bOpts)
   const am = await a.open()
   const bm = await b.open()
   const conv = await am.startDirect(b.hex)
@@ -180,6 +190,73 @@ test('browser seams: a dropped relay link resumes, and the chat carries on', asy
   await am.send(conv, { n: 2 })
   await until(() => bIn.length === 2, { what: 'message after the resume', timeout: 20000 })
   assert.deepEqual(bIn.map(m => m.body.n), [1, 2])
+})
+
+test('browser seams: at the day switch a session moves to a new relay connection with a fresh key (F7)', async (t) => {
+  const e = await setup(t)
+  const identityA = hcrypto.keyPair()
+  const identityB = hcrypto.keyPair()
+  // Shift both clocks so this conversation's switch comes 4 s from now.
+  const secret = v3.kdf.dmSecret(identityA, identityB.publicKey)
+  const real = Date.now()
+  const delta = v3.topics.nextSwitchAt(secret, real) - real - 4000
+  const now = () => Date.now() + delta
+  const { a, b, am, bm, conv } = await dmPair(e, { a: { identity: identityA, now }, b: { identity: identityB, now } })
+  const before = { key: am.session(conv).sessionKey, topic: am.session(conv).day.topic, socket: a.sockets.at(-1) }
+  const days = []
+  am.on('session-day', (d) => days.push(d))
+
+  await until(() => days.length === 1, { what: 'the switch', timeout: 15000 })
+  await until(() => am.session(conv).peers.has(b.hex) && bm.session(conv).peers.has(a.hex), { what: 'peers on the new day', timeout: 40000 })
+  assert.notEqual(am.session(conv).sessionKey, before.key)
+  assert.ok(!b4a.equals(am.session(conv).day.topic, before.topic))
+  // The old day's WebSocket is closed; the new day runs on a new one.
+  assert.notEqual(a.sockets.at(-1), before.socket)
+  assert.equal(before.socket.readyState, WebSocket.CLOSED)
+  assert.equal(a.sockets.filter(s => s.readyState === WebSocket.OPEN).length, 1)
+
+  const bIn = inbox(bm)
+  await am.send(conv, { after: 'switch' })
+  await until(() => bIn.length === 1, { what: 'a message on the new day', timeout: 20000 })
+})
+
+test('browser seams: to an offline recipient through the blind peer, over the relay and HTTP', async (t) => {
+  const e = await setup(t, { blindPeer: true })
+  const a = e.browser()
+  const b = e.browser()
+  const am = await a.open()
+  const bm = await b.open()
+  const bIn = inbox(bm)
+  // First contact through the mailbox; neither side ever comes online.
+  const conv = await am.startDirect(b.hex)
+  await bm.drainMailbox()
+  await am.drainMailbox()
+
+  // B is absent from every view, so A registers at once: a hold over HTTP,
+  // then a link through the relay that the blind peer pulls the core over.
+  const sent = await am.send(conv, { text: 'while you were away' })
+  await until(() => am.deliveryState(sent.coreKey, sent.seq) !== 'sending', { what: 'Sent (held by the blind peer)', timeout: 30000 })
+  let stats = (await e.relay.stats()).blind
+  assert.ok(stats.holds >= 1 && stats.adds >= 1)
+
+  // B catches up from the blind peer over its own relay link (the messenger
+  // may already have started one), then acks over HTTP.
+  await bm.catchUp([conv])
+  await until(() => bIn.length === 1, { what: 'caught up', timeout: 30000 })
+  assert.deepEqual(bIn[0].body, { text: 'while you were away' })
+  assert.deepEqual(am.online.list(), [])
+  assert.deepEqual(bm.online.list(), [], 'never online: it came from the blind peer')
+  await until(async () => (await e.relay.stats()).blind.acks >= 1, { what: 'the ack', timeout: 20000 })
+  await until(async () => (await e.relay.stats()).blind.records === 0, { what: 'acked by every recipient: purged', timeout: 20000 })
+  stats = (await e.relay.stats()).blind
+  assert.deepEqual(stats.refused, [])
+  assert.equal(stats.stubs, 1)
+
+  const classes = new Set(e.transport.calls.map(c => c.cls))
+  for (const cls of ['hold', 'ack', 'mailbox-deposit', 'mailbox-read']) assert.ok(classes.has(cls), cls)
+  // Each blind-peer link had its own relay WebSocket: A's upload and B's catch-up.
+  assert.ok(stats.links >= 2)
+  assert.deepEqual(env.forbiddenLoads(), [])
 })
 
 test('browser seams: only active conversations are online, within the cap', async (t) => {

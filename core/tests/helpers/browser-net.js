@@ -7,14 +7,20 @@
  * fork (`relay(dht, stream)`, its pinned hyperdht), all on 127.0.0.1. Nothing
  * touches the public DHT.
  *
+ * With `blindPeer`, it also runs the v3 blind-peer stand-in (FakeBlindPeer,
+ * the same checks as M8 will make) as the real one is reached: links over
+ * the DHT (here: from browsers, through the relay) carrying blind-peering's
+ * '@blind-peer/cores' add-core, and hold/ack over HTTP.
+ *
  * Protocol on stdio, one line each:
- *   child → parent  READY {"url": "ws://127.0.0.1:<port>"}
+ *   child → parent  READY {"url": "ws://127.0.0.1:<port>", "blindPeer"?: {"publicKey", "http"}}
  *   parent → child  drop      → closes every relay client at once (a lost link)
- *                   stats     → STATS {"clients": n, "open": n}
+ *                   stats     → STATS {"clients": n, "open": n, "blind"?: {holds, acks, adds, refused, links, stored}}
  *   child → parent  DROPPED n | STATS {...}
  * The child exits when stdin closes or on SIGTERM.
  *
- * As a module: start() spawns it and returns { url, drop(), stats(), stop() }.
+ * As a module: start({ blindPeer }) spawns it and returns
+ * { url, blindPeer, drop(), stats(), stop() }.
  */
 
 const path = require('path')
@@ -31,6 +37,7 @@ async function main () {
   const testnet = await createTestnet(3, { host: '127.0.0.1' })
   const dht = new DHT({ bootstrap: testnet.bootstrap, host: '127.0.0.1' })
   await dht.ready()
+  const blind = process.argv.includes('--blind-peer') ? await startBlindPeer(DHT, testnet.bootstrap) : null
 
   const sockets = new Set()
   let clients = 0
@@ -51,6 +58,7 @@ async function main () {
     stopping = true
     for (const s of sockets) s.terminate()
     await new Promise(resolve => wss.close(resolve))
+    if (blind) await blind.stop()
     await dht.destroy().catch(() => {})
     await testnet.destroy().catch(() => {})
     process.exit(0)
@@ -71,17 +79,64 @@ async function main () {
         for (const s of sockets) s.terminate()
         process.stdout.write('DROPPED ' + n + '\n')
       } else if (line === 'stats') {
-        process.stdout.write('STATS ' + JSON.stringify({ clients, open: sockets.size }) + '\n')
+        const report = async () => ({ clients, open: sockets.size, blind: blind ? await blind.stats() : undefined })
+        report().then((r) => process.stdout.write('STATS ' + JSON.stringify(r) + '\n'))
       }
     }
   })
-  process.stdout.write('READY ' + JSON.stringify({ url: 'ws://127.0.0.1:' + wss.address().port }) + '\n')
+  process.stdout.write('READY ' + JSON.stringify({ url: 'ws://127.0.0.1:' + wss.address().port, blindPeer: blind ? blind.info : undefined }) + '\n')
+}
+
+/** The blind-peer stand-in on its own DHT node, plus its HTTPS API as plain HTTP. */
+async function startBlindPeer (DHT, bootstrap) {
+  const http = require('http')
+  const b4a = require('b4a')
+  const { FakeBlindPeer } = require('./v3-blind-peer')
+  const bp = new FakeBlindPeer()
+  const node = new DHT({ bootstrap, host: '127.0.0.1' })
+  const server = node.createServer((conn) => bp.serve(conn))
+  await server.listen(bp.keyPair)
+
+  const api = http.createServer((req, res) => {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (c) => { body += c })
+    req.on('end', async () => {
+      let status = 200
+      let out
+      try {
+        out = await bp.post(req.url.slice(1), JSON.parse(body))
+      } catch (err) {
+        status = err.status || 500
+        out = { error: err.message }
+      }
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(out || {}))
+    })
+  })
+  await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
+
+  return {
+    info: { publicKey: b4a.toString(bp.keyPair.publicKey, 'hex'), http: 'http://127.0.0.1:' + api.address().port },
+    async stats () {
+      const stored = {}
+      for (const hex of bp.cores.keys()) stored[hex] = await bp.storedBlocks(hex)
+      return { holds: bp.log.holds.length, acks: bp.log.acks.length, adds: bp.log.adds.length, refused: bp.log.refused, links: bp.links.length, records: bp.records.size, stubs: bp.stubs.size, stored }
+    },
+    async stop () {
+      api.close()
+      await server.close().catch(() => {})
+      await node.destroy().catch(() => {})
+      await bp.close()
+    }
+  }
 }
 
 /** Spawn the network; resolves once it is listening. Always call stop(). */
-function start ({ timeoutMs = 20000 } = {}) {
+function start ({ blindPeer = false, timeoutMs = 20000 } = {}) {
   const { spawn } = require('child_process')
-  const child = spawn(process.execPath, [__filename], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const args = [__filename].concat(blindPeer ? ['--blind-peer'] : [])
+  const child = spawn(process.execPath, args, { stdio: ['pipe', 'pipe', 'inherit'] })
   const waiters = []
   let buffered = ''
   child.stdout.setEncoding('utf8')
@@ -102,6 +157,7 @@ function start ({ timeoutMs = 20000 } = {}) {
   const exited = new Promise(resolve => child.once('exit', resolve))
   return expect('READY').then((json) => ({
     url: JSON.parse(json).url,
+    blindPeer: JSON.parse(json).blindPeer || null,
     async drop () {
       const reply = expect('DROPPED')
       child.stdin.write('drop\n')

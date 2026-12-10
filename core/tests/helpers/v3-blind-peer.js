@@ -155,36 +155,57 @@ class FakeBlindPeer {
     this.links.push(link)
     return {
       stream: client,
-      addCore: async (coreKey) => {
-        const hex = b4a.toString(coreKey, 'hex')
-        const record = this.records.get(hex)
-        if (!record) {
-          this.log.refused.push({ route: 'add-core', reason: 'no hold', core: hex, at: this.now() })
-          throw refused('add-core: no valid hold for this core')
-        }
-        link.cores.push(hex)
-        this.log.adds.push({ core: hex, link: link.publicKey, at: this.now() })
-        let core = this.cores.get(hex)
-        if (!core) {
-          core = this.store.get({ key: coreKey })
-          await core.ready()
-          this.cores.set(hex, core)
-          core.on('download', () => {
-            const r = this.records.get(hex)
-            if (r && core.byteLength > r.budget) {
-              this.log.refused.push({ route: 'add-core', reason: 'over budget', core: hex, at: this.now() })
-              core.clear(0, core.length).catch(() => {})
-            }
-          })
-        }
-        core.download({ start: record.start, end: -1 })
-        core.replicate(server)
-      },
+      addCore: (coreKey) => this._addCore(link, coreKey, server),
       close: async () => {
         client.destroy()
         server.destroy()
       }
     }
+  }
+
+  /** blind-peering's add-core for one link: pull `coreKey` over `stream`, after a valid hold. */
+  async _addCore (link, coreKey, stream) {
+    const hex = b4a.toString(coreKey, 'hex')
+    const record = this.records.get(hex)
+    if (!record) {
+      this.log.refused.push({ route: 'add-core', reason: 'no hold', core: hex, at: this.now() })
+      throw refused('add-core: no valid hold for this core')
+    }
+    link.cores.push(hex)
+    this.log.adds.push({ core: hex, link: link.publicKey, at: this.now() })
+    let core = this.cores.get(hex)
+    if (!core) {
+      core = this.store.get({ key: coreKey })
+      await core.ready()
+      this.cores.set(hex, core)
+      core.on('download', () => {
+        const r = this.records.get(hex)
+        if (r && core.byteLength > r.budget) {
+          this.log.refused.push({ route: 'add-core', reason: 'over budget', core: hex, at: this.now() })
+          core.clear(0, core.length).catch(() => {})
+        }
+      })
+    }
+    core.download({ start: record.start, end: -1 })
+    core.replicate(stream)
+  }
+
+  /**
+   * Serve links that arrive over a DHT (as the real blind peer does): each
+   * connection replicates, and its '@blind-peer/cores' messages are add-cores.
+   */
+  serve (conn) {
+    const BlindPeerMuxer = require('blind-peer-muxer')
+    conn.on('error', () => {})
+    this.store.replicate(conn)
+    const link = { publicKey: b4a.toString(conn.remotePublicKey, 'hex'), cores: [] }
+    this.links.push(link)
+    // eslint-disable-next-line no-new
+    new BlindPeerMuxer(conn, {
+      oncores: (msg) => {
+        for (const c of msg.cores) this._addCore(link, c.key, conn).catch(() => {})
+      }
+    })
   }
 
   async close () {
