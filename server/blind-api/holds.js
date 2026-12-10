@@ -62,7 +62,12 @@ class HoldService {
     this.limits = {
       holds: new KeyedLimiter({ ratePerMinute: config.holdsPerCorePerMinute, now }),
       acksByToken: new KeyedLimiter({ ratePerMinute: config.acksPerTokenPerMinute, now }),
-      acksByCore: new KeyedLimiter({ ratePerMinute: config.acksPerCorePerMinute, now })
+      acksByCore: new KeyedLimiter({ ratePerMinute: config.acksPerCorePerMinute, now }),
+      // One bucket for every core the API doesn't know yet (SR), and one
+      // for releases of such cores: a release needs no proof of work, so
+      // releases signed with throwaway keys must not spend the first holds'.
+      newCores: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: 1, now }),
+      newReleases: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: 1, now })
     }
   }
 
@@ -96,7 +101,13 @@ class HoldService {
     // Counted only once the writer's signature checks out, so a stranger who
     // knows the core key can't spend the writer's allowance.
     if (!this.limits.holds.take(core)) throw this._limited('hold')
+    // A core with neither a record nor a stub is new: the only kind a
+    // stranger can make, with a fresh key. Those share one bucket, charged
+    // after the proof of work, so nobody can spend it with junk, and renewals
+    // of known cores never wait behind a flood of new ones.
+    const fresh = !record && !stub
     if (parsed.tokens.length === 0) {
+      if (fresh && !this.limits.newReleases.take('*')) throw this._limited('hold')
       await this._purge(core, { seq: parsed.seq, aged: Math.max(record ? record.aged || 0 : 0, stub ? stub.floor || 0 : 0) }, 'released')
       return { ok: true, purged: true }
     }
@@ -106,10 +117,13 @@ class HoldService {
       this.metrics.inc('holdRefused.' + reasonOf(err.message))
       throw new ApiError(403, err.message, { powBits: this.config.powBits })
     }
+    // Full first: a refused hold leaves no record, so the same stamped body
+    // could be sent again and again, each time spending the bucket for free.
     if (!record && this.held.size >= this.config.maxHeldCores) {
       this.metrics.inc('holdRefused.full')
       throw new ApiError(503, 'hold: blind peer full')
     }
+    if (fresh && !this.limits.newCores.take('*')) throw this._limited('hold')
     const acks = {}
     for (const t of parsed.tokens) if (record && record.acks[t]) acks[t] = record.acks[t]
     const entry = this.held.get(core) || { budget: 0, limit: null, floor: 0 }

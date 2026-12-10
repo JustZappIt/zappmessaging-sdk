@@ -34,9 +34,10 @@ const { Metrics } = require('./blind-api/metrics')
 const PROTOCOL = 'zapp-invite-mailbox'
 const CHANNEL_ID = b4a.from('zi')
 // Signed v1 and v3 reads share one table, v1 and v3 HTTP each under its own
-// aggregate limit (600 a minute by default). A nonce is kept for two 5-minute
-// windows, and the table outlives any flood those limits let through
-// meanwhile (2 × 600 × 10 < 20,000), so a flood can't push out a live nonce.
+// aggregate limit (600 and 12,000 a minute by default). A nonce is kept for
+// two 5-minute windows, and the table outlives any flood those limits let
+// through meanwhile ((600 + 12,000) × 10 < 130,000), so a flood can't push
+// out a live nonce. It is sized from the configured limits (nonceTableSize).
 const MAX_TRACKED_NONCES = 20000
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000
 
@@ -68,7 +69,7 @@ function attachInviteMailbox (blindPeer, opts = {}) {
   // of now, so one dated ahead stays valid for up to two windows after it is
   // first seen: its nonce must be remembered that long.
   const maxAgeMs = 2 * Math.max(v1.AUTH_MAX_AGE_MS, V3_AUTH_MAX_AGE_MS)
-  const nonces = new NonceTable({ maxAgeMs, max: MAX_TRACKED_NONCES, now })
+  const nonces = new NonceTable({ maxAgeMs, max: nonceTableSize(config, maxAgeMs), now })
   const v3 = new MailboxV3({ store, config, nonces, metrics, now })
   const salt = crypto.randomBytes(32)
   const rpcs = new Set()
@@ -187,6 +188,12 @@ function attachInviteMailbox (blindPeer, opts = {}) {
   }
 }
 
+/** Every signed read the HTTP limits let through while a nonce is kept, and some. */
+function nonceTableSize (config, maxAgeMs) {
+  const perWindow = Math.ceil(maxAgeMs / 60000) * (config.maxHttpRequestsPerMinute + config.maxV3RequestsPerMinute)
+  return Math.max(MAX_TRACKED_NONCES, perWindow + 4000)
+}
+
 function respond (rpc, method, responseEncoding, handler) {
   rpc.respond(method, { requestEncoding: c.string, responseEncoding }, (raw) => (
     handler(raw ? JSON.parse(raw) : {})
@@ -195,6 +202,7 @@ function respond (rpc, method, responseEncoding, handler) {
 
 module.exports = {
   attachInviteMailbox,
+  nonceTableSize,
   MailboxStore,
   DEFAULTS,
   MAX_ENVELOPE_BYTES: v1.MAX_ENVELOPE_BYTES,
