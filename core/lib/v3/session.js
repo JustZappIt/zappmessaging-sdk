@@ -20,6 +20,7 @@
 const EventEmitter = require('bare-events')
 const crypto = require('hypercore-crypto')
 const b4a = require('b4a')
+const sodium = require('sodium-universal')
 const { currentTopic } = require('./topics')
 const { PeerChannel } = require('./peer-channel')
 const { NeighbourPolicy, REDRAW_MS } = require('./neighbours')
@@ -36,6 +37,10 @@ const REDISCOVER_MS = [2000, 6000, 15000, 45000, 120000]
 const MAX_TIMER_MS = 0x7fffffff
 
 const defaultTimers = { setTimeout, clearTimeout, setInterval, clearInterval }
+
+function uniform (n) {
+  return sodium.randombytes_uniform(n)
+}
 
 class ConversationSession extends EventEmitter {
   /**
@@ -59,12 +64,13 @@ class ConversationSession extends EventEmitter {
     this.lengths = lengths
     this.now = now
     this.timers = timers
+    this.random = random || uniform
     this.peers = new Map() // identity hex -> PeerChannel
     this.policy = new NeighbourPolicy({
       self: this.self,
       admin: () => state.kind === 'group' ? state.owner : null,
       members: () => state.order,
-      random
+      random: this.random
     })
     this.day = null
     this.closed = false
@@ -110,7 +116,7 @@ class ConversationSession extends EventEmitter {
   _armRediscovery (day) {
     this._clearRediscovery()
     for (const base of REDISCOVER_MS) {
-      const jitter = Math.floor(Math.random() * base * 0.25)
+      const jitter = this.random(Math.max(1, Math.floor(base * 0.25)))
       this._rediscoverTimers.push(this.timers.setTimeout(() => {
         if (this.day === day && !this.closed) day.discovery.refresh({ server: true, client: true }).catch(() => {})
       }, base + jitter))

@@ -29,9 +29,11 @@ module.exports = {
   ...require('./delivery'),
   ...require('./catch-up'),
   ...require('./group-admin'),
-  ...require('./memory-kv')
+  ...require('./memory-kv'),
+  ...require('./online')
 }
 
 // swarm-factory.js (Hyperswarm on a shared HyperDHT) is required directly by
 // Node and Bare callers. It is kept out of this entry point so the browser
-// build (M5) doesn't pull in Hyperswarm's native transport.
+// build doesn't pull in Hyperswarm's native transport; browsers use
+// core/browser.js (M5), whose swarms reach the DHT through the relay.

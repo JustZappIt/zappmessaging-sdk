@@ -31,6 +31,7 @@ const { AckQueue } = require('./ack-queue')
 const { Delivery, RESUME_DELAY_MS } = require('./delivery')
 const { CatchUp } = require('./catch-up')
 const { GroupAdmin } = require('./group-admin')
+const { OnlineSet } = require('./online')
 
 const { directConversationId } = kdf
 
@@ -78,6 +79,7 @@ class Messenger extends EventEmitter {
     this.delivery = new Delivery({ messenger: this, client: this.blind, kv, now, timers: this.timers, options: options.delivery })
     this.catchUp_ = this.blind ? new CatchUp({ messenger: this, client: this.blind, acks: this.acks, timers: this.timers, options: options.catchUp }) : null
     this.groups = new GroupAdmin(this, options.rekey)
+    this.online = new OnlineSet(this, options.sessions) // online.js: active-only sessions (M5)
     this._resumeDelayMs = options.delivery?.resumeDelayMs ?? RESUME_DELAY_MS
     this._adminRetryMs = options.rekey?.retryMs ?? ADMIN_RETRY_MS
     this._catchUpTimer = null
@@ -280,7 +282,7 @@ class Messenger extends EventEmitter {
   async _startSession (state) {
     const view = new PresenceView({ state, identity: this.identity, now: this.now })
     this.views.set(state.id, view)
-    if (!this.createSwarm || this.closed || state.removed) return
+    if (!this.createSwarm || this.closed || state.removed || !this.online.allows(state.id)) return
     const session = new ConversationSession({
       state,
       view,
