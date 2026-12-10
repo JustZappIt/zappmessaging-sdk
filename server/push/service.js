@@ -153,15 +153,21 @@ class PushService {
       this.metrics.inc('pingsGone')
       throw new ApiError(410, 'gone')
     }
-    if (!this.limits.token(record.id + tokenId)) {
+    const key = record.id + tokenId
+    if (!this.limits.token(key)) {
       this.metrics.inc('pingsLimitedToken')
       throw new ApiError(429, 'rate-limited')
     }
-    if (!this.limits.subscriptionPing(record.id)) {
-      this.metrics.inc('pingsLimitedDaily')
-      throw new ApiError(429, 'rate-limited')
+    // The daily cap and the token's share count pushes sent, so a ping that
+    // joins a push already waiting costs neither (M5).
+    if (!this.sender.pending(record.id)) {
+      const refused = this.limits.pushRefused(record.id, key)
+      if (refused) {
+        this.metrics.inc(refused === 'share' ? 'pingsLimitedShare' : 'pingsLimitedDaily')
+        throw new ApiError(429, 'rate-limited')
+      }
     }
-    if (!this.sender.ping(record)) throw new ApiError(503, 'busy')
+    if (!this.sender.ping(record, key)) throw new ApiError(503, 'busy')
     this.metrics.inc('pingsAccepted')
     return { status: 202, body: { ok: true } }
   }

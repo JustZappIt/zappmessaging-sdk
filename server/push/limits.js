@@ -3,9 +3,10 @@
 /**
  * Rate limits (plan g, the push row), all in memory and all bounded:
  * - per token: a token bucket, `tokenBurst` pings, refilled one per
- *   `tokenRefillMs` (1 per 20 s with a burst of 3);
- * - per subscription: accepted pings per UTC day, and management calls
- *   (status, revoke, unregister) per hour;
+ *   `tokenRefillMs` (1 per 20 s with a burst of 3), and the pushes it caused
+ *   today, at most `tokenDailyPushes` (its share);
+ * - per subscription: pushes sent per UTC day (pings coalesced into one push
+ *   count once), and management calls (status, revoke, unregister) per hour;
  * - global: registrations and all requests per minute, a last guard for the
  *   Pi's CPU. Per-IP limits are useless here: every request arrives through
  *   Nym exits or the relay's tunnel.
@@ -107,9 +108,33 @@ class Limits {
     return true
   }
 
-  /** One accepted ping for this subscription today. */
-  subscriptionPing (id) {
-    return this._count(this.daily, id, DAY_MS, this.config.subscriptionDailyPings)
+  /**
+   * Whether one more push for subscription `id`, caused by token `key`, fits
+   * today: null, or which cap is reached. Counts nothing.
+   */
+  pushRefused (id, key) {
+    const slot = Math.floor(this.now() / DAY_MS)
+    const c = this.daily.get(id)
+    if (c && c.slot === slot && c.n >= this.config.subscriptionDailyPings) return 'daily'
+    const b = this.buckets.get(key)
+    if (b && b.slot === slot && b.n >= this.config.tokenDailyPushes) return 'share'
+    return null
+  }
+
+  /** One push sent to the push service for `id`, caused by token `key`. */
+  pushed (id, key) {
+    this._count(this.daily, id, DAY_MS, Infinity)
+    if (key == null) return
+    const slot = Math.floor(this.now() / DAY_MS)
+    // The share lives in the token's bucket: one bounded map, kept as long
+    // as the token is in use.
+    const b = this.buckets.get(key) || { level: this.config.tokenBurst, at: this.now() }
+    if (b.slot !== slot) {
+      b.slot = slot
+      b.n = 0
+    }
+    b.n++
+    this.buckets.set(key, b)
   }
 
   /** One management call for this subscription this hour. */
