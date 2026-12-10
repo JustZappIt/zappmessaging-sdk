@@ -177,4 +177,4 @@ function createHttpServer ({ routes, config, metrics, now = Date.now }) {
   return server
 }
 
-module.exports = { createHttpServer, createRoutes, aggregateLimiter }
+module.exports = { createHttpServer, createRoutes, aggregateLimiter, readBody, parseJson }

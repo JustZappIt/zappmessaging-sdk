@@ -1,0 +1,109 @@
+'use strict'
+
+/**
+ * Configuration of the invite mailbox (v1 for phones, v3 sealed for the web;
+ * v4 plan g, b3, PR M7). Every limit has a default here and an environment
+ * variable in fromEnv(); the launcher logs none of the values that could
+ * identify anyone.
+ */
+
+const { bytes } = require('../blind-api/config')
+
+const DAY = 24 * 60 * 60 * 1000
+const KIB = 1024
+const MIB = 1024 * KIB
+
+const DEFAULTS = Object.freeze({
+  httpPort: 49739,
+  httpHost: '127.0.0.1',
+  // v3 routes answer browsers from these origins only. v1 routes are the
+  // phones' (native HTTP, no Origin) and keep their old behaviour.
+  corsOrigins: Object.freeze(['https://app.justzappit.xyz']),
+  maxConnections: 256,
+  requestTimeoutMs: 30 * 1000,
+  // One aggregate ceiling over every HTTP request, as before M7.
+  maxHttpRequestsPerMinute: 600,
+  // The address a request came from, as the TLS terminator reports it. Used
+  // only in memory, salted and hashed, to rank depositors for eviction;
+  // never stored, never logged. '' = the socket's own address.
+  sourceHeader: 'x-forwarded-for',
+
+  // Retention (b3, D11): 30 days from deposit, for entries and for the
+  // dedupe records left behind by an ack. The sweep runs on a timer.
+  ttlMs: 30 * DAY,
+  sweepIntervalMs: DAY,
+
+  // Per recipient (g). v1 keeps the phones' limits.
+  maxPerRecipient: 100,
+  maxPerSender: 8,
+  maxBytesPerRecipient: 256 * KIB,
+  // v3: room for ten full group invites (96 KiB each, plan n).
+  maxBytesPerRecipientV3: 1 * MIB,
+  // Deposits one source may make to one recipient per day (accepted ones).
+  // Counted per source, so one flooder can't use up everyone's allowance.
+  dailyDepositsPerRecipient: 50,
+  // Dedupe records kept per recipient (oldest dropped past this).
+  maxGonePerRecipient: 1000,
+
+  // Disk (g): the whole store, v1 and v3, charged in 4 KiB blocks per file.
+  diskBudgetBytes: 1000 * 1000 * 1000,
+
+  // Proof of work on v3 deposits: zero bits per 32 KiB unit (pow.js). The
+  // web client stamps at pow.js DEPOSIT_BITS (19); raising this refuses
+  // clients until they stamp harder, so change both together.
+  powBits: 19,
+
+  // Signed reads (list/ack), per identity.
+  readsPerIdentityPerMinute: 30,
+  metricsIntervalMs: 60 * 60 * 1000
+})
+
+function integer (value, fallback) {
+  if (value === undefined || value === '') return fallback
+  const n = Number(value)
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error('invite mailbox: invalid integer ' + JSON.stringify(value))
+  return n
+}
+
+function list (value, fallback) {
+  if (value === undefined) return fallback
+  return String(value).split(',').map(s => s.trim()).filter(Boolean)
+}
+
+/**
+ * @param {Record<string, string|undefined>} env
+ * @returns {object} options for attachInviteMailbox
+ */
+function fromEnv (env = process.env) {
+  return {
+    directory: env.INVITE_MAILBOX_DIR || null,
+    httpPort: integer(env.INVITE_MAILBOX_HTTP_PORT, DEFAULTS.httpPort),
+    httpHost: env.INVITE_MAILBOX_HTTP_HOST || DEFAULTS.httpHost,
+    corsOrigins: list(env.INVITE_MAILBOX_CORS_ORIGINS, DEFAULTS.corsOrigins),
+    sourceHeader: env.INVITE_MAILBOX_SOURCE_HEADER !== undefined ? env.INVITE_MAILBOX_SOURCE_HEADER.toLowerCase() : DEFAULTS.sourceHeader,
+    maxHttpRequestsPerMinute: integer(env.INVITE_MAILBOX_MAX_RPM, DEFAULTS.maxHttpRequestsPerMinute),
+    maxBytesPerRecipient: bytes(env.INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipient),
+    maxBytesPerRecipientV3: bytes(env.INVITE_MAILBOX_V3_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipientV3),
+    dailyDepositsPerRecipient: integer(env.INVITE_MAILBOX_DAILY_DEPOSITS, DEFAULTS.dailyDepositsPerRecipient),
+    diskBudgetBytes: bytes(env.INVITE_MAILBOX_DISK_BUDGET, DEFAULTS.diskBudgetBytes),
+    powBits: integer(env.INVITE_MAILBOX_POW_BITS, DEFAULTS.powBits),
+    sweepIntervalMs: integer(env.INVITE_MAILBOX_SWEEP_INTERVAL_MS, DEFAULTS.sweepIntervalMs)
+  }
+}
+
+/** Defaults overlaid with `opts`, with the shapes checked. */
+function resolve (opts = {}) {
+  const out = { ...DEFAULTS }
+  for (const key of Object.keys(DEFAULTS)) {
+    const value = opts[key]
+    if (value === undefined || value === null) continue
+    if (typeof DEFAULTS[key] === 'number' && !(Number.isSafeInteger(value) && value > 0) && !(key === 'powBits' && value === 0)) continue
+    out[key] = value
+  }
+  if (!Array.isArray(out.corsOrigins)) throw new Error('invite mailbox: corsOrigins must be a list')
+  if (typeof out.sourceHeader !== 'string') throw new Error('invite mailbox: sourceHeader must be a string')
+  if (out.powBits > 32) throw new Error('invite mailbox: powBits above 32')
+  return out
+}
+
+module.exports = { DEFAULTS, DAY, KIB, MIB, fromEnv, resolve }

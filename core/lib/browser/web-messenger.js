@@ -23,7 +23,9 @@
  * - DHT/swarm: relaySwarmFactory over `relay.links`, a new link source per
  *   session (relay-swarm.js).
  * - HTTP: mailbox and blind-peer calls through `http.request`, route-classed
- *   (http.js).
+ *   (http.js). Mailbox deposits are stamped with pow.js stampDeposit at
+ *   `mailbox.powBits` (M7's server refuses them unstamped) unless W8 passes
+ *   its own `mailbox.stamp` (e.g. one that runs in another worker).
  * - push (P1): with `push.enabled`, a PushClient (v3/push-client.js) whose
  *   calls go through the same HTTP seam (jsonCall) under the push-register
  *   and push-ping classes, with its state in the sealed KV. `web.push` is it,
@@ -49,6 +51,7 @@ const { IdbKV } = require('./idb-kv')
 const { relaySwarmFactory } = require('./relay-swarm')
 const { relayBlindPeer } = require('./blind-peer-link')
 const { corePost, jsonCall } = require('./http')
+const { stampDeposit } = require('../v3/pow')
 const { PushClient } = require('../v3/push-client')
 
 const DEFAULT_DB = 'zapp-chat'
@@ -118,7 +121,7 @@ function createWebMessenger (opts = {}) {
         store: this.store,
         kv: this.kv,
         createSwarm: relaySwarmFactory({ links: relay.links, timers: t, startDelay: relay.startDelay }),
-        mailbox: { post, stamp: mailbox.stamp },
+        mailbox: { post, stamp: mailbox.stamp || ((box, to) => stampDeposit(box, to, { bits: mailbox.powBits })) },
         blindPeer: blind,
         push: pushSeams,
         hooks,

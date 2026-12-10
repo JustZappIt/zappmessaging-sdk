@@ -30,9 +30,13 @@
  * The prefix keeps these signatures apart from v1's mailbox signatures and
  * from the history listing's (`zapp-history:v1`).
  *
- * The server half (CORS, daily sweep, proof of work, per-recipient limits) is
- * M7. Proof of work plugs in through `stamp`; the transport (mixFetch in the
- * browser, plan d) through `post`.
+ * The server half is M7 (server/invite-mailbox.js). Proof of work plugs in
+ * through `stamp(box, to)` (pow.js stampDeposit binds both, so one stamp buys
+ * one deposit to one mailbox); the transport (mixFetch in the browser,
+ * plan d) through `post`. A deposit is idempotent: the server names the
+ * entry by a hash of the tag and the box, so a transport retry of the same
+ * body (W7 sends up to three times) stores it once and answers with the same
+ * id, even after the recipient acked it.
  */
 
 const sodium = require('sodium-universal')
@@ -139,7 +143,7 @@ class SealedMailbox {
    * @param {Object} o
    * @param {{publicKey: Buffer, secretKey: Buffer}} o.identity
    * @param {(path: string, body: Object) => Promise<Object>} o.post the transport
-   * @param {(box: Buffer) => Promise<Object>} [o.stamp] proof of work (M7)
+   * @param {(box: Buffer, to: string) => Promise<Object>} [o.stamp] proof of work (M7, pow.js stampDeposit)
    * @param {() => number} [o.now]
    */
   constructor ({ identity, post, stamp = null, now = Date.now }) {
@@ -153,8 +157,9 @@ class SealedMailbox {
 
   async deposit (recipientHex, payload) {
     const box = sealEnvelope(this.identity, recipientHex, payload)
-    const body = { v: VERSION, to: b4a.toString(mailboxRecipientTag(recipientHex), 'hex'), box: b4a.toString(box, 'base64') }
-    if (this.stamp) body.pow = await this.stamp(box)
+    const to = b4a.toString(mailboxRecipientTag(recipientHex), 'hex')
+    const body = { v: VERSION, to, box: b4a.toString(box, 'base64') }
+    if (this.stamp) body.pow = await this.stamp(box, to)
     await this.post(PATHS.PUT, body)
     return true
   }

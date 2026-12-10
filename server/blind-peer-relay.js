@@ -14,7 +14,8 @@ const path = require('path')
 const BlindPeer = require('blind-peer')
 const HypercoreId = require('hypercore-id-encoding')
 const { attachBlindRelay } = require('./blind-relay')
-const { attachInviteMailbox, DEFAULTS } = require('./invite-mailbox')
+const { attachInviteMailbox } = require('./invite-mailbox')
+const mailboxConfig = require('./mailbox/config')
 const { attachMediaRetention, DEFAULTS: RETENTION } = require('./media-retention')
 const { inertWakeup, assertWakeupOff } = require('./inert-wakeup')
 const { attachBlindApi } = require('./blind-api')
@@ -59,8 +60,6 @@ async function main () {
   const port = integer(process.env.BLIND_PEER_PORT, DEFAULT_DHT_PORT)
   const maxBytes = parseBytes(process.env.BLIND_PEER_MAX_STORAGE, 10 * SCALE.gb)
   const trustedPubKeys = decodeKeys(process.env.BLIND_PEER_TRUSTED_KEYS)
-  const httpPort = integer(process.env.INVITE_MAILBOX_HTTP_PORT, DEFAULTS.httpPort)
-  const httpHost = process.env.INVITE_MAILBOX_HTTP_HOST || DEFAULTS.httpHost
 
   const blindPeer = createBlindPeer(storage, { port, maxBytes, trustedPubKeys })
   blindPeer.on('flush-error', error => console.error('Blind peer flush error:', error))
@@ -69,15 +68,13 @@ async function main () {
   await blindPeer.ready()
 
   const relay = attachBlindRelay(blindPeer, { log: message => console.error(message) })
+  const mailboxOptions = mailboxConfig.fromEnv(process.env)
   const mailbox = attachInviteMailbox(blindPeer, {
-    directory: process.env.INVITE_MAILBOX_DIR || path.resolve(storage, 'invite-mailbox'),
-    maxHttpRequestsPerMinute: integer(process.env.INVITE_MAILBOX_MAX_RPM, DEFAULTS.maxHttpRequestsPerMinute),
-    maxBytesPerRecipient: integer(
-      process.env.INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipient
-    ),
+    ...mailboxOptions,
+    directory: path.resolve(mailboxOptions.directory || path.join(storage, 'invite-mailbox')),
     log: message => console.error(message)
   })
-  await mailbox.listenHttp(httpPort, httpHost)
+  await mailbox.listenHttp()
   const retention = await attachMediaRetention(blindPeer, {
     maxAgeMs: integer(process.env.MEDIA_RETENTION_MAX_AGE_MS, RETENTION.maxAgeMs),
     minIntervalMs: integer(process.env.MEDIA_RETENTION_MIN_INTERVAL_MS, RETENTION.minIntervalMs),
@@ -98,7 +95,7 @@ async function main () {
   console.log('Public key: ' + HypercoreId.encode(blindPeer.publicKey))
   console.log('Local address: ' + JSON.stringify(blindPeer.swarm.dht.localAddress()))
   const bound = mailbox.httpAddress()
-  console.log('Invite mailbox HTTP: http://' + httpHost + ':' + (bound ? bound.port : httpPort))
+  console.log('Invite mailbox HTTP: http://' + bound.address + ':' + bound.port)
   const api = blindApi.httpAddress()
   console.log('Blind-peer API HTTP: http://' + api.address + ':' + api.port)
 

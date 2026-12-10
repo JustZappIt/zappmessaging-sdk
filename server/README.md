@@ -39,11 +39,18 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_PEER_PORT` | `49737` | HyperDHT UDP/TCP port |
 | `BLIND_PEER_MAX_STORAGE` | `10gb` | Mirror storage ceiling |
 | `BLIND_PEER_TRUSTED_KEYS` | none | Comma-separated z32 keys allowed to announce |
-| `INVITE_MAILBOX_DIR` | `$BLIND_PEER_STORAGE/invite-mailbox` | One JSON file per recipient |
+| `INVITE_MAILBOX_DIR` | `$BLIND_PEER_STORAGE/invite-mailbox` | One JSON file per mailbox: phones' v1 at the top, the web's v3 under `v3/` |
 | `INVITE_MAILBOX_HTTP_PORT` | `49739` | Mailbox HTTP listener |
 | `INVITE_MAILBOX_HTTP_HOST` | `127.0.0.1` | Keep on loopback; terminate TLS in front |
-| `INVITE_MAILBOX_MAX_RPM` | `600` | Aggregate HTTP request ceiling |
-| `INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT` | `262144` | Byte budget per mailbox |
+| `INVITE_MAILBOX_MAX_RPM` | `600` | Aggregate HTTP request ceiling, once for the phones' v1 routes and once for the web's v3 routes |
+| `INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT` | `262144` | Byte budget per v1 (phone) mailbox |
+| `INVITE_MAILBOX_V3_MAX_BYTES_PER_RECIPIENT` | `1048576` | Byte budget per v3 mailbox: ten full 96 KiB group invites |
+| `INVITE_MAILBOX_DAILY_DEPOSITS` | `50` | Deposits one source may make to one mailbox per day |
+| `INVITE_MAILBOX_DISK_BUDGET` | `1gb` | The whole store, v1 and v3, in 4 KiB blocks per file (replaces the old 10,000-entry ceiling) |
+| `INVITE_MAILBOX_POW_BITS` | `19` | Proof-of-work zero bits per 32 KiB of a v3 deposit; the web client stamps at 19, so raise both together |
+| `INVITE_MAILBOX_CORS_ORIGINS` | `https://app.justzappit.xyz` | Browser origins allowed on the v3 routes |
+| `INVITE_MAILBOX_SOURCE_HEADER` | `x-forwarded-for` | Header carrying the client address from the TLS terminator (last value used); empty = the socket address. Hashed in memory only, to rank depositors for eviction |
+| `INVITE_MAILBOX_SWEEP_INTERVAL_MS` | 1 day | Retention sweep period (also runs at start) |
 | `MEDIA_RETENTION_MAX_AGE_MS` | 7 days | Clear a media core this long after its last new block |
 | `MEDIA_RETENTION_MIN_INTERVAL_MS` | 1 hour | Least time between two retention passes |
 | `BLIND_API_HTTP_PORT` | `49741` | v3 blind-peer API listener |
@@ -87,6 +94,14 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 400 means the route works and the empty body was rejected on its merits. 404
 means the prefix is still being forwarded.
 
+The web app's sealed mailbox (v3) uses the same listener and the same
+prefix: its mailbox base URL is `https://<host>/zapp-invite`, and it posts to
+`/v3/put`, `/v3/list` and `/v3/ack` under it (`mailbox/v3.js`). Those routes
+answer CORS preflights for `INVITE_MAILBOX_CORS_ORIGINS` only; the phones'
+routes ignore `Origin`, as before. Caddy must pass the client address in
+`X-Forwarded-For` (its default) and must not log this site block. A POST of
+`{}` to `https://<host>/zapp-invite/v3/put` answers 400.
+
 ## The v3 blind-peer API
 
 `blind-api/` serves the web app's blind-peer requests (`POST /v3/blind/hold`,
@@ -126,17 +141,34 @@ ciphertext. It does learn which identity is writing to which identity, which is
 the routing metadata the mailbox cannot avoid.
 
 `put` is open by necessity: a sender has no way to authenticate to a mailbox
-belonging to someone who has never been online. Deposits are bounded per
-recipient, per sender, in bytes and in total. Envelopes are capped at 16 KB,
-which has to hold a group invite carrying every participant's key, so the
-per-recipient budget bounds bytes rather than entries: one large invite costs
-what several small ones would. Listings are paged so a flooded mailbox stays
-drainable rather than becoming permanently unreadable.
+belonging to someone who has never been online. Phones' v1 envelopes are capped
+at 16 KB and bounded per sender; the web's v3 boxes are sealed (the server
+doesn't learn the sender), up to 96 KiB, the size of a full group's invite, and
+each costs proof of work bound to the recipient and the bytes. Per mailbox,
+entries, bytes and deposits per source per day are capped; a mailbox at its cap
+refuses new deposits and never drops what it holds (a handful of addresses
+could otherwise rank a person's real invites out of their mailbox). The whole
+store has a disk budget: under pressure it drops the newest entries of the
+largest recent depositors (bytes in the last 24 h per source), never older
+mail, and a depositor larger than everyone left is refused. A source is the
+client address (an IPv6 address counts per /64), salted and hashed in memory
+for about a day; nothing about a depositor is written to disk. Through Nym many
+people share an exit address, so there proof of work is what a flood pays.
+Listings are paged so a flooded mailbox stays drainable.
+
+An entry's id is a hash of what was deposited, and an ack leaves a small
+dedupe record, so a retried deposit (the web sends a request up to three
+times) stores nothing new, even after it was read. Entries and dedupe records
+are deleted 30 days after deposit by a sweep that runs at start and daily.
+The mailbox logs one aggregate line an hour and one per sweep: no address,
+recipient, key or body.
 
 `list` and `ack` are restricted to the mailbox owner: over Protomux by the Noise
 connection key, over HTTPS by an Ed25519 signature with a nonce and a
-five-minute freshness window. An acknowledgement is a delete, so the client
-applies an invite before sending one.
+five-minute freshness window (v3 lets the identical signed request through
+three times, for the web's retries; each is idempotent). An acknowledgement is
+a delete, so the client applies an invite (or stores it as pending) before
+sending one.
 
 The relay forwards opaque encrypted UDX traffic for anyone who asks. Apply host
 bandwidth limits and monitor usage before treating this as production
