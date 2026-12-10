@@ -75,7 +75,13 @@ async function heldWrite (t) {
   await a.send(conv, { n: 1 })
   await until(() => bIn.length === 1, { what: 'the first message' })
 
-  const core = b.sync.entry(bIn[0].coreKey).core.core
+  const session = b.sync.entry(bIn[0].coreKey).core
+  const core = session.core
+  // Hypercore reads storage after an append only while a block request is
+  // pending. CoreSync's ranges stop at the known length (#26), so one is
+  // pending at close only by chance (a range block when an upgrade lands);
+  // a get of the next block makes it certain.
+  session.get(session.length).catch(() => {})
   let entered
   const writing = new Promise(resolve => { entered = resolve })
   let release
