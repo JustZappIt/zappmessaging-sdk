@@ -64,10 +64,12 @@ const methods = {
     }
     if (invite.type === 'group_invite') return this._onInvite(invite, senderKeyHex)
     if (invite.type === 'direct_invite') {
-      const from = (senderKeyHex || '').toLowerCase()
-      if ((invite.senderKey || '').toLowerCase().replace(/^0x/, '') !== from) return true
+      // Anyone can deposit here: a field of the wrong type must not throw,
+      // or the entry is never acked and every later drain stops at it.
+      const from = typeof senderKeyHex === 'string' ? senderKeyHex.toLowerCase() : ''
+      if (typeof invite.senderKey !== 'string' || invite.senderKey.toLowerCase().replace(/^0x/, '') !== from) return true
       this._note({ kind: 'direct', from, name: typeof invite.senderDisplayName === 'string' ? invite.senderDisplayName.slice(0, 64) : null })
-      const core = (invite.localCoreKey || '').toLowerCase()
+      const core = typeof invite.localCoreKey === 'string' ? invite.localCoreKey.toLowerCase() : ''
       if (HEX32.test(core)) this._queueCore({ contact: from, key: core })
       await this.window.save()
       return true

@@ -251,6 +251,20 @@ test('link-join: the creator\'s signed answers, and other invites in the mailbox
   assert.deepEqual(env.s._snapshot().invites, [{ kind: 'direct', from: hex(friend.publicKey), name: 'Kai' }])
 })
 
+test('link-join: a junk entry anyone can deposit never stops the drain', async t => {
+  const env = session(t)
+  const group = othersGroup()
+  await env.s.start()
+  await env.s.addLink(group.link)
+  // Fields of the wrong type, deposited by a stranger ahead of the admission.
+  const stranger = crypto.keyPair()
+  env.mailbox.deposit(stranger, env.self, { type: 'direct_invite', senderKey: 1, localCoreKey: {} })
+  env.mailbox.deposit(stranger, env.self, { type: 'direct_invite', senderKey: hex(stranger.publicKey), localCoreKey: 7 })
+  env.mailbox.deposit(group.creator, env.self, group.invite(env.self))
+  await until(() => env.s._snapshot().links[0].status === 'joined', { what: 'the admission behind the junk' })
+  await until(() => (env.mailbox.boxes.get(env.self) || []).length === 0, { what: 'every entry acked' })
+})
+
 test('the constructor refuses what it can\'t run safely', () => {
   const base = { identity: crypto.keyPair(), kv: { get () {}, put () {} }, relay: { links: () => null }, http: { request () {} }, importer () {}, recovery: {} }
   assert.throws(() => new ImportSession({ ...base, relay: {} }), /relay.links/)
