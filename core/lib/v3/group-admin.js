@@ -137,6 +137,19 @@ class GroupAdmin {
 
   /** Owner only: remove a member and move the group to a new secret. */
   remove (conversationId, memberHex) {
+    return this._remove(conversationId, memberHex, (state, member) => state.isMember(member), 'v3: not a member')
+  }
+
+  /**
+   * Owner only: cancel an invite not yet accepted (SR M5). The same path as a
+   * removal: the invitee's invite carried the current secret, and every
+   * re-key so far went to pending invitees too.
+   */
+  cancelInvite (conversationId, memberHex) {
+    return this._remove(conversationId, memberHex, (state, member) => state.pending.has(member), 'v3: no pending invite for that member')
+  }
+
+  _remove (conversationId, memberHex, allowed, refusal) {
     return this._serial(conversationId, async () => {
       const m = this.m
       const state = m._owned(conversationId)
@@ -144,7 +157,7 @@ class GroupAdmin {
       if (member === m.self) throw new Error('v3: the owner cannot remove itself')
       if (state.removal && state.removal.member !== member) await this._finishRemoval(state, { grace: false })
       if (!state.removal) {
-        if (!state.isMember(member)) throw new Error('v3: not a member')
+        if (!allowed(state, member)) throw new Error(refusal)
         state.removal = { member, groupId: randomGroupId(), epoch: state.epoch + 1, recorded: false }
         await m._save(state)
       }
@@ -168,6 +181,13 @@ class GroupAdmin {
       await m._save(state)
     }
     if (state.isMember(r.member)) await m._memberGone(state, r.member)
+    else if (state.pending.has(r.member)) { // a cancelled invite
+      state.pending.delete(r.member)
+      delete state.rekeyWaiting[r.member]
+      await m.push.memberRemoved(state.id, r.member)
+      await m._save(state)
+      m._coresChanged(state)
+    }
     if (grace && this.graceMs > 0 && state.epoch < r.epoch) {
       await new Promise(resolve => m.timers.setTimeout(resolve, this.graceMs))
     }
@@ -381,6 +401,8 @@ class GroupAdmin {
     for (const mem of learned) await m._coreLearned(state, mem.identity)
     await this._sendJoin(state)
     m.emit('rekeyed', { conversationId: state.id, epoch: state.epoch })
+    // Messages held since a removal go out now, under the new secret.
+    m.keyWait.advanced(state).catch(err => m.emit('warning', err))
   }
 
   async _sendJoin (state) {

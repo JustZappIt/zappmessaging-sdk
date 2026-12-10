@@ -47,6 +47,7 @@ function setup (t) {
       relay: { links: () => { throw new Error('nothing goes online in this test') } },
       http: { request: mailboxRequest(server) },
       mailbox: { powBits: 1 },
+      isContact: () => true, // they know each other: nothing waits as a request
       options: FAST
     })
     webs.push(web)

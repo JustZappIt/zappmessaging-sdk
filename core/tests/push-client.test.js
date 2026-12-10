@@ -15,7 +15,7 @@ const { PushClient, PUSH_PATHS } = require('../lib/v3/push-client')
 const { PingScheduler, MAX_DELAY_MS } = require('../lib/v3/ping-scheduler')
 const { PushCaps } = require('../lib/v3/push-caps')
 const { MemoryKV } = require('../lib/v3/memory-kv')
-const { Delivery, MAX_PINGS } = require('../lib/v3/delivery')
+const { Delivery, MAX_PINGS, PING_COOLDOWN_MS } = require('../lib/v3/delivery')
 const pushToken = require('../lib/v3/push-token')
 const { VapidKey, VapidKeys } = require('../../server/push/vapid')
 
@@ -285,6 +285,7 @@ function bigGroup ({ size = 120, online = new Set(), seed = 1 } = {}) {
   const state = { id: 'conv', order: ['me', ...others], members: new Map([['me', { current: { key: core } }]]) }
   const view = { fallback: false, isOnline: r => online.has(r), heldBy: () => 0, reached: () => false }
   const pinged = []
+  const log = [] // [member, when]
   const errors = []
   const m = {
     self: 'me',
@@ -293,7 +294,7 @@ function bigGroup ({ size = 120, online = new Set(), seed = 1 } = {}) {
     sessions: new Map(),
     sync: { entry: () => null, openWriter: async () => null },
     push: { tokens: async () => tokens },
-    pushPing: async (e) => { pinged.push(e.member) },
+    pushPing: async (e) => { pinged.push(e.member); log.push([e.member, now]) },
     emit: (name, err) => { if (name === 'warning') errors.push(err) }
   }
   let now = 1e9
@@ -301,16 +302,18 @@ function bigGroup ({ size = 120, online = new Set(), seed = 1 } = {}) {
   const settle = () => new Promise(resolve => setImmediate(resolve))
   let length = 0
   // One message: its append, then its 30 s check. Returns who it pinged.
-  const message = async () => {
+  // Messages are `gap` apart, by default past the per-member cooldown.
+  const message = async ({ gap = PING_COOLDOWN_MS } = {}) => {
     const from = pinged.length
     await d.onAppend(state, { coreKey: core, length: ++length, index: 0, epoch: 0 })
     await settle()
     now += 31 * 1000
     await d._run(d.records.get(core))
     await settle()
+    now += Math.max(0, gap - 31 * 1000)
     return pinged.slice(from)
   }
-  return { message, others, errors }
+  return { message, others, errors, d, log }
 }
 
 test('delivery: in a 120-member group, every absent member is pinged over later messages, none starved', async () => {
@@ -403,4 +406,76 @@ test('delivery: a reopened tab never pings more than 50 for a message, through i
   assert.ok(d.records.get(core).checks.length > 0, 'the look again is still running')
   assert.equal(pinged.length, MAX_PINGS, 'no more pings for this message from its look again')
   assert.equal(new Set(pinged).size, MAX_PINGS)
+})
+
+test('delivery: each member is pinged at most once per conversation every 2 minutes; pings inside the cooldown are dropped', async () => {
+  assert.equal(PING_COOLDOWN_MS, 2 * 60 * 1000)
+  // Messages 31 s apart in a 120-member group, everyone absent.
+  const g = bigGroup({ seed: 3 })
+  for (let k = 0; k < 12; k++) {
+    const got = await g.message({ gap: 31 * 1000 })
+    assert.ok(got.length <= MAX_PINGS)
+  }
+  const last = new Map()
+  for (const [r, at] of g.log) {
+    if (last.has(r)) assert.ok(at - last.get(r) >= PING_COOLDOWN_MS, r + ' pinged twice inside the cooldown')
+    last.set(r, at)
+  }
+  assert.ok(g.log.length < 12 * MAX_PINGS, 'pings inside the cooldown were dropped')
+  const missed = g.others.filter(r => !last.has(r))
+  assert.deepEqual(missed, [], 'the cooldown starves no one')
+  // Dropped, not queued: with no new message, nothing goes out once the cooldowns end.
+  const before = g.log.length
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  for (let k = 0; k < 6; k++) {
+    await g.d._run(g.d.records.get('aa'.repeat(32)))
+    await settle()
+  }
+  assert.equal(g.log.length, before)
+  assert.deepEqual(g.errors, [])
+})
+
+test('delivery: a member back online after the cooldown gets the next message\'s ping', async () => {
+  // One absent member, m1. Its claim (heldBy) shows what it holds while it is online.
+  const core = 'aa'.repeat(32)
+  const state = { id: 'conv', order: ['me', 'm1'], members: new Map([['me', { current: { key: core } }]]) }
+  let online = false
+  let held = 0
+  const view = { fallback: false, isOnline: () => online, heldBy: () => (online ? held : 0), reached: () => false }
+  const pinged = []
+  const m = {
+    self: 'me',
+    states: new Map([['conv', state]]),
+    views: new Map([['conv', view]]),
+    sessions: new Map(),
+    sync: { entry: () => null, openWriter: async () => null },
+    push: { tokens: async () => ({ m1: b4a.alloc(45, 1) }) },
+    pushPing: async (e) => { pinged.push(now) },
+    emit: () => {}
+  }
+  let now = 1e9
+  const d = new Delivery({ messenger: m, client: null, kv: new MemoryKV(), now: () => now, timers: { setTimeout, clearTimeout } })
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  let length = 0
+  const message = async () => {
+    await d.onAppend(state, { coreKey: core, length: ++length, index: 0, epoch: 0 })
+    await settle()
+    now += 31 * 1000
+    await d._run(d.records.get(core))
+    await settle()
+  }
+
+  await message()
+  assert.equal(pinged.length, 1, 'pinged for the first message')
+  // m1 comes online and catches up, then leaves again.
+  online = true
+  held = length
+  await d._run(d.records.get(core))
+  online = false
+  now += 30 * 1000
+  await message()
+  assert.equal(pinged.length, 1, 'inside the cooldown: no ping')
+  now += PING_COOLDOWN_MS
+  await message()
+  assert.equal(pinged.length, 2, 'after the cooldown the next message pings again')
 })

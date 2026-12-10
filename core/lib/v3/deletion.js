@@ -38,8 +38,18 @@
  * kept as pending (`v3/pending/<id>`, before the mailbox entry is acked) and
  * announced with 'invite-pending'. It opens only when the user accepts it
  * (acceptPending) or starts the DM again (startDirect); either clears the
- * tombstone. Re-keys and joins for a deleted group are acknowledged away,
- * and peer traffic can't reach it: it has no session and no open core.
+ * tombstone. Joins for a deleted group are acknowledged away; a re-key only
+ * moves a held invite to the new epoch (refresh). Peer traffic can't reach
+ * it: it has no session and no open core.
+ *
+ * Requests (SR M3) use the same store. When the app's `acceptInvite` answers
+ * 'hold' for an invite that would open a new conversation, it is kept here
+ * with reason 'request' instead of opening: no core, no writer, no session,
+ * no reply deposit until acceptPending. A stranger can mint identities, so
+ * requests are bounded (MAX_REQUESTS, MAX_REQUEST_BYTES of payload); once
+ * full, a request for a conversation not already held is dropped (and
+ * acknowledged) and 'request-dropped' is emitted. Invites to deleted
+ * conversations are not counted: there is at most one per tombstone.
  */
 
 const b4a = require('b4a')
@@ -54,6 +64,8 @@ const DELETING_KEY = 'v3/deleting'
 const PENDING_PREFIX = 'v3/pending/'
 const PENDING_KEY = 'v3/pending'
 const ID = /^(dm|g3)_[0-9a-f]{32}$/ // kdf.directConversationId, kdf.groupConversationId
+const MAX_REQUESTS = 100
+const MAX_REQUEST_BYTES = 1024 * 1024 // a full group's invite is ~30 KB
 
 class Deletion {
   /**
@@ -123,6 +135,7 @@ class Deletion {
     if (ids.includes(id)) await this.kv.put(this.keys.index, ids.filter(x => x !== id))
     await this.kv.del(this.keys.state + id)
     await this.kv.put(DELETING_KEY, (await this.interrupted()).filter(x => x !== id))
+    await m.keyWait.forget(id)
     if (this.compact) await this.compact()
     m.emit('deleted', { conversationId: id })
   }
@@ -177,7 +190,7 @@ class Deletion {
     }
   }
 
-  // ── Invites to a deleted conversation ─────────────────────────────────────
+  // ── Invites held for the user: deleted conversations and requests ────────
 
   /** The conversation a DM or group invite would open, or null. */
   inviteTarget (sender, invite) {
@@ -188,24 +201,72 @@ class Deletion {
   }
 
 
-  /** Keep an invite to a deleted conversation until the user decides. */
-  async hold (id, { sender, payload, kind, name = '' }) {
-    await this.kv.put(PENDING_PREFIX + id, { conversationId: id, kind, from: sender, name, at: this.m.now(), payload })
-    const ids = (await this.kv.get(PENDING_KEY)) || []
-    if (!ids.includes(id)) await this.kv.put(PENDING_KEY, [...ids, id])
-    this.m.emit('invite-pending', { conversationId: id, kind, from: sender, name })
+  /**
+   * Keep an invite until the user decides: one to a deleted conversation
+   * (reason 'deleted'), or a request the app held (reason 'request').
+   * Resolves false when a request was dropped because requests are full.
+   */
+  hold (id, { sender, payload, kind, name = '', reason = 'deleted' }) {
+    return this._serial(id, async () => {
+      const ids = (await this.kv.get(PENDING_KEY)) || []
+      if (reason === 'request') {
+        const size = JSON.stringify(payload).length
+        let count = 0
+        let bytes = size
+        for (const other of ids) {
+          if (other === id) continue // replaced below
+          const p = await this.kv.get(PENDING_PREFIX + other)
+          if (!p || p.reason !== 'request') continue
+          count++
+          bytes += p.size || 0
+        }
+        if (count >= MAX_REQUESTS || bytes > MAX_REQUEST_BYTES) {
+          this.m.emit('request-dropped', { conversationId: id, kind, from: sender })
+          return false
+        }
+        await this.kv.put(PENDING_PREFIX + id, { conversationId: id, kind, reason, from: sender, name, at: this.m.now(), size, payload })
+      } else {
+        await this.kv.put(PENDING_PREFIX + id, { conversationId: id, kind, reason, from: sender, name, at: this.m.now(), payload })
+      }
+      if (!ids.includes(id)) await this.kv.put(PENDING_KEY, [...ids, id])
+      this.m.emit('invite-pending', { conversationId: id, kind, from: sender, name, reason })
+      return true
+    })
   }
 
+  /**
+   * A re-key from the owner of a group whose invite is held: the held invite
+   * moves to the new epoch, so accepting it later joins the current secret.
+   * Otherwise the invitee would join an epoch the owner has left, whose join
+   * the owner ignores, until the owner re-deposits the re-key (25 days).
+   */
+  refresh (sender, rekey) {
+    return this._serial(rekey.conv, async () => {
+      const p = await this.kv.get(PENDING_PREFIX + rekey.conv)
+      if (!p || p.kind !== 'group' || p.from !== sender || rekey.owner !== sender) return true
+      if (rekey.epoch <= (p.payload.epoch || 0) || !rekey.members.some(mem => mem.identity === this.m.self)) return true
+      const { past, ...invite } = rekey // an invitee was there for no earlier epoch
+      p.payload = { ...invite, t: INVITE.GROUP }
+      if (p.reason === 'request') p.size = JSON.stringify(p.payload).length
+      await this.kv.put(PENDING_PREFIX + rekey.conv, p)
+      return true
+    })
+  }
+
+  /** What the Requests list needs: [{ conversationId, kind, reason, from, name, at }]. */
   async pending () {
     const out = []
     for (const id of (await this.kv.get(PENDING_KEY)) || []) {
       const p = await this.kv.get(PENDING_PREFIX + id)
-      if (p) out.push({ conversationId: p.conversationId, kind: p.kind, from: p.from, name: p.name, at: p.at })
+      if (p) out.push({ conversationId: p.conversationId, kind: p.kind, reason: p.reason || 'deleted', from: p.from, name: p.name, at: p.at })
     }
     return out
   }
 
-  /** The user accepts a pending invite: the conversation opens as new. */
+  /**
+   * The user accepts a pending invite: the conversation opens as new, without
+   * asking the app's acceptInvite again, and only now replies to the sender.
+   */
   accept (conversationId) {
     const id = String(conversationId || '')
     return this._serial(id, async () => {
@@ -213,7 +274,7 @@ class Deletion {
       if (!p) throw new Error('v3: no pending invite for ' + id)
       await this.revive(id)
       await this._dropPending(id)
-      await this.m._onInvite({ sender: p.from, payload: p.payload })
+      await this.m._onInvite({ sender: p.from, payload: p.payload }, { ask: false })
       return id
     })
   }
@@ -259,4 +320,4 @@ class Deletion {
   }
 }
 
-module.exports = { Deletion, DELETED_PREFIX, DELETING_KEY, PENDING_PREFIX, PENDING_KEY }
+module.exports = { Deletion, DELETED_PREFIX, DELETING_KEY, PENDING_PREFIX, PENDING_KEY, MAX_REQUESTS, MAX_REQUEST_BYTES }

@@ -108,6 +108,7 @@ async function setup (t, { blindPeer = false } = {}) {
       // check, so the timed tests here don't pay for real work.
       mailbox: { powBits: 1 },
       sessions: { max },
+      isContact: () => true, // they know each other: nothing waits as a request
       now,
       options: FAST
     })
