@@ -162,9 +162,8 @@ function clocks (wall = Date.UTC(2026, 11, 10)) {
 }
 
 /** A session on the fakes. */
-function session (t, { identity = crypto.keyPair(), kv = new MemoryKV(), c = clocks(), options = {}, mailbox = new FakeMailbox(), links = new FakeLinks() } = {}) {
+function session (t, { identity = crypto.keyPair(), kv = new MemoryKV(), c = clocks(), options = {}, mailbox = new FakeMailbox(), links = new FakeLinks(), recovery = fakeRecovery() } = {}) {
   const imported = []
-  const recovery = fakeRecovery()
   const s = new ImportSession({
     identity,
     kv,
