@@ -176,6 +176,15 @@ class Messenger extends EventEmitter {
   }
 
   /**
+   * Owner only: cancel an invite not yet accepted. Like a removal: a
+   * `group_member_removed` record, then a re-key the invitee doesn't get
+   * (its invite carried the current secret).
+   */
+  cancelInvite (conversationId, memberHex) {
+    return this.groups.cancelInvite(conversationId, memberHex)
+  }
+
+  /**
    * Owner only: remove a member, then move the group to a new secret that
    * only the remaining members get (group-admin.js).
    */
