@@ -29,11 +29,14 @@
  *   delete a person's pending invites.
  *
  * A source is the depositor's address as the TLS terminator reported it,
- * hashed with a per-process salt by the caller. It is kept in memory only,
- * beside each entry, for the entry's life (30 days, or until it is acked or
- * evicted); nothing about a depositor is written to disk. The bookkeeping is
- * bounded (`maxRecent` entries): when it is full, a deposit makes room the
- * same way as for the disk, from larger sources, or is refused. A restart
+ * hashed with a per-process salt by the caller (http.js hashSource). An
+ * IPv6 depositor is ranked by its /48, its group, and capped per day by its
+ * /64: a flood spread thin over many /64s is still one large source. It is
+ * kept in memory only, beside each entry, for the entry's life (30 days, or
+ * until it is acked or evicted); nothing about a depositor is written to
+ * disk. The bookkeeping is bounded (`maxRecent` entries): when it is full, a
+ * deposit makes room the same way as for the disk, from larger sources, or
+ * is refused. A restart
  * forgets it all, and the salt with it. Entries stored before the restart
  * are then ranked by the day their file was last written (its mtime, which
  * the filesystem keeps anyway): each day counts as one source of its files'
@@ -77,6 +80,12 @@ function charge (size) {
 
 function entryBytes (record) {
   return record.box !== undefined ? record.n : record.envelope.length
+}
+
+/** A hashed address, or { id, group } (http.js hashSource); null for a trusted local caller. */
+function depositor (source) {
+  if (source === null || source === undefined) return null
+  return typeof source === 'string' ? { id: source, group: source } : source
 }
 
 function validRecord (record) {
@@ -134,7 +143,7 @@ class MailboxStore {
    * @param {string} recipient identity, hex
    * @param {string} envelope
    * @param {string|null} expectedSender the Noise connection's key, if any
-   * @param {string|null} [source] hashed address; null for a trusted local caller
+   * @param {string|{ id: string, group: string }|null} [source] hashed address; null for a trusted local caller
    * @returns {string} the verified sender
    */
   put (recipient, envelope, expectedSender, source = null) {
@@ -162,7 +171,7 @@ class MailboxStore {
    * under the same tag is stored once, even after it was read and acked.
    * @param {string} tag hex
    * @param {Buffer} box
-   * @param {string|null} source
+   * @param {string|{ id: string, group: string }|null} source
    * @param {() => boolean} [admit] a shared limit, charged for new boxes only
    * @returns {{ id: string, duplicate: boolean }}
    */
@@ -187,6 +196,9 @@ class MailboxStore {
 
   /** @returns {boolean} true when the record was already there (a retry) */
   _deposit (key, record, bytes, source, maxBytes, sender, admit = null) {
+    const from = depositor(source)
+    // Ranked by group, capped per source.
+    const rank = from && from.group
     let { entries, gone } = this._read(key)
     if (entries.some(e => e.id === record.id) || gone.some(g => g.id === record.id)) return true
     // After the retry check: a box sent again, by its sender or by anyone
@@ -198,7 +210,7 @@ class MailboxStore {
     }
     // Counted before the mailbox's caps, so hammering a full mailbox spends
     // the depositor's own allowance.
-    if (source !== null && !this.daily.take(key + '|' + source)) {
+    if (from !== null && !this.daily.take(key + '|' + from.id)) {
       throw new MailboxError('daily', 'invite mailbox daily deposits exceeded')
     }
     if (entries.length >= this.config.maxPerRecipient) {
@@ -214,9 +226,9 @@ class MailboxStore {
     }
     // A full bookkeeping is pressure too: dropping the oldest of it would
     // make those entries unevictable, which is what a flood wants.
-    const over = () => (source !== null && this.recent.size >= this.maxRecent) || disk()
+    const over = () => (rank !== null && this.recent.size >= this.maxRecent) || disk()
     if (over()) {
-      this._makeRoom(over, disk, bytes, source, evictedFrom => {
+      this._makeRoom(over, disk, bytes, rank, evictedFrom => {
         if (evictedFrom === key) ({ entries, gone } = this._read(key))
       })
       if (over()) throw new MailboxError('full', 'invite mailbox is full')
@@ -224,7 +236,7 @@ class MailboxStore {
 
     entries.push(record)
     this._write(key, entries.concat(gone))
-    if (source !== null) this._remember(record.id, key, source, bytes)
+    if (rank !== null) this._remember(record.id, key, rank, bytes)
     return false
   }
 
@@ -265,7 +277,7 @@ class MailboxStore {
   /**
    * Pressure: evict the newest entries of the largest depositors, largest
    * first, but only sources holding more than `source` does (counting this
-   * deposit). Each day of entries stored before the restart ranks as one
+   * deposit). A source here is a group (an IPv6 /48). Each day of entries stored before the restart ranks as one
    * source, for the disk only (`disk()`).
    */
   _makeRoom (over, disk, bytes, source, onEvict) {

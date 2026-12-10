@@ -14,7 +14,7 @@
  *
  * Nothing here logs a request. The depositor's address is read from the
  * TLS terminator's header (`sourceHeader`), salted and hashed in memory and
- * only used to rank depositors for eviction (store.js). Every failure is
+ * only used to cap and rank depositors for eviction (store.js). Every failure is
  * caught per request, so malformed input can't take the process down.
  */
 
@@ -38,6 +38,21 @@ const V3_READ_BODY = 16 * 1024
  * @param {string} address
  */
 function sourceAddress (address) {
+  return prefix(address, 4, '/64')
+}
+
+/**
+ * The block a source is ranked in for eviction (store.js): an IPv6 /48,
+ * else the source itself. A /48 holds 65,536 /64s, so a flood spread thin
+ * over them, each /64 holding less than one honest invite, still ranks as
+ * the one large source it is. Daily caps stay per source.
+ * @param {string} address
+ */
+function sourceGroup (address) {
+  return prefix(address, 3, '/48')
+}
+
+function prefix (address, groupCount, suffix) {
   const a = address.split('%')[0]
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(a)
   if (mapped) return mapped[1]
@@ -46,7 +61,22 @@ function sourceAddress (address) {
   const h = head ? head.split(':') : []
   const t = tail ? tail.split(':') : []
   const groups = tail === undefined ? h : [...h, ...new Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t]
-  return groups.slice(0, 4).map(g => parseInt(g, 16).toString(16)).join(':') + '::/64'
+  return groups.slice(0, groupCount).map(g => parseInt(g, 16).toString(16)).join(':') + '::' + suffix
+}
+
+/**
+ * A depositor as the store takes it, salted and hashed: its source, and the
+ * group it is ranked in (the same hash unless it is IPv6).
+ * @param {Buffer} salt per process
+ * @param {string} address
+ * @returns {{ id: string, group: string }}
+ */
+function hashSource (salt, address) {
+  const hash = value => crypto.createHmac('sha256', salt).update(value).digest('hex').slice(0, 16)
+  const source = sourceAddress(address)
+  const group = sourceGroup(address)
+  const id = hash(source)
+  return { id, group: group === source ? id : hash(group) }
 }
 
 /**
@@ -94,7 +124,7 @@ function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now
       if (typeof header === 'string') address = header.split(',').pop().trim()
     }
     if (!address) address = request.socket.remoteAddress || ''
-    return crypto.createHmac('sha256', salt).update(sourceAddress(address)).digest('hex').slice(0, 16)
+    return hashSource(salt, address)
   }
 
   function send (response, status, body, headers = {}) {
@@ -212,4 +242,4 @@ function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now
   return server
 }
 
-module.exports = { createMailboxHttp, sourceAddress, V3_PUT_BODY, V3_READ_BODY }
+module.exports = { createMailboxHttp, sourceAddress, sourceGroup, hashSource, V3_PUT_BODY, V3_READ_BODY }

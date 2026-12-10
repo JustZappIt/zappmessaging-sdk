@@ -25,7 +25,7 @@ const { MailboxStore, BLOCK } = require('../../server/mailbox/store')
 const { NonceTable } = require('../../server/mailbox/nonces')
 const { DAY } = require('../../server/mailbox/config')
 const { startMailbox, ORIGIN } = require('./helpers/mailbox-server')
-const { sourceAddress } = require('../../server/mailbox/http')
+const { sourceAddress, sourceGroup, hashSource } = require('../../server/mailbox/http')
 const phone = require('../lib/invite-mailbox')
 
 const tag = () => b4a.toString(hcrypto.randomBytes(32), 'hex')
@@ -258,6 +258,61 @@ test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
   assert.equal(sourceAddress('fe80::1%en0'), 'fe80:0:0:0::/64')
   assert.equal(sourceAddress('not an address'), 'not an address')
 })
+
+test('SR follow-up sources: an IPv6 /64 is capped per day as itself and ranked in its /48; IPv4 is unchanged', () => {
+  assert.equal(sourceGroup('2001:db8:a:b:c:d:e:f'), '2001:db8:a::/48')
+  assert.equal(sourceGroup('2001:0db8:000a:ffff::1'), '2001:db8:a::/48')
+  assert.equal(sourceGroup('::ffff:198.51.100.7'), '198.51.100.7')
+  assert.equal(sourceGroup('198.51.100.7'), '198.51.100.7')
+  const salt = Buffer.alloc(32, 7)
+  const a = hashSource(salt, '2001:db8:a:1::1')
+  const b = hashSource(salt, '2001:db8:a:2::1')
+  assert.notEqual(a.id, b.id, 'two /64s are two sources')
+  assert.equal(a.group, b.group, 'in one /48')
+  assert.notEqual(a.group, hashSource(salt, '2001:db8:b:1::1').group)
+  const v4 = hashSource(salt, '198.51.100.7')
+  assert.equal(v4.group, v4.id)
+  assert.notEqual(v4.id, hashSource(salt, '198.51.100.8').id)
+})
+
+test('SR follow-up: a flood spread over many IPv6 /64s of one /48 is one large source, over HTTPS and Protomux', async t => {
+  const small = { type: 'direct_invite' }
+  const invite = { type: 'group_invite', padding: 'x'.repeat(1000) }
+  assert.ok(envelopeBytes(small) * 9 > envelopeBytes(invite), 'the spread holds more than one invite')
+  for (const via of ['https', 'protomux']) {
+    const env = await startMailbox(t, { config: { maxRecent: 10 } })
+    const friend = await v1Deposit(env, via, '198.51.100.7', invite)
+    assert.equal(friend.ok, true)
+    // Nine /64s of one /48, each holding less than one honest invite, fill
+    // the bookkeeping.
+    for (let i = 1; i <= 9; i++) assert.equal((await v1Deposit(env, via, '2001:db8:1:' + i + '::1', small)).ok, true)
+    // The /48 is the largest source: a tenth /64 can't push the friend out.
+    assert.equal((await v1Deposit(env, via, '2001:db8:1:ff::1', small)).ok, false, via)
+    // Anyone smaller than the /48 pushes it out instead.
+    const late = await v1Deposit(env, via, '203.0.113.5', invite)
+    assert.equal(late.ok, true, via)
+    assert.equal(env.mailbox.store.list(friend.to).entries.length, 1, 'the friend\'s invite stays')
+    assert.equal(env.mailbox.store.list(late.to).entries.length, 1)
+    assert.equal(env.mailbox.store.stats().evicted, 1)
+  }
+})
+
+/** A v1 deposit as a phone makes it, over HTTPS (from `host` as the terminator saw it) or Protomux. */
+async function v1Deposit (env, via, host, invite) {
+  const sender = hcrypto.keyPair()
+  const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  if (via === 'https') {
+    const res = await env.post('/put', { recipient: to, envelope: phone.encryptInvite(invite, sender, to) }, { source: host })
+    return { to, ok: res.status === 200 }
+  }
+  const dht = env.network.dht(sender, { host })
+  try {
+    await phone.throughDht(dht, sender, env.keyPair.publicKey, null, req => phone.putInvite(req, sender, to, invite))
+    return { to, ok: true }
+  } catch (_) {
+    return { to, ok: false }
+  }
+}
 
 /** A phone's Protomux put, from `host`, as the shipped v1 client sends it. */
 function phonePut (env, host, invite = { type: 'direct_invite' }) {

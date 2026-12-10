@@ -168,8 +168,10 @@ smaller one, and a depositor larger than everyone left is refused. A flood
 therefore stays evictable for its whole 30 days. A source is the client
 address (an IPv6 address counts per /64), salted and hashed, and kept in memory
 only, beside each of its entries, until the entry is acked, evicted or 30 days
-old. At most 100,000 entries are tracked (40 to 65 MB); when that is full, a
-deposit makes room the same way or is refused. Nothing about a depositor is
+old. IPv6 sources are ranked by their /48, so a flood spread thin over many
+/64s still ranks as the one large source it is; daily caps stay per /64. At
+most 100,000 entries are tracked (40 to 65 MB); when that is full, a deposit
+makes room the same way or is refused. Nothing about a depositor is
 written to disk. The salt is random per process, so a restart forgets every
 source. Entries stored before it are then ranked by the day their file was
 last written (the file's own modification time): each day counts as one

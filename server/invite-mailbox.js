@@ -59,7 +59,7 @@ function attachInviteMailbox (blindPeer, opts = {}) {
   // it Hypercore), and the v2 tests that use MailboxStore alone run where
   // Hypercore's Bare-only dependencies can't load.
   const { MailboxV3, AUTH_MAX_AGE_MS: V3_AUTH_MAX_AGE_MS } = require('./mailbox/v3')
-  const { createMailboxHttp, sourceAddress } = require('./mailbox/http')
+  const { createMailboxHttp, hashSource } = require('./mailbox/http')
   const { aggregateLimiter } = require('./blind-api/http')
   const { ByteMeter } = require('./blind-api/limits')
   const config = resolve(opts)
@@ -88,7 +88,7 @@ function attachInviteMailbox (blindPeer, opts = {}) {
     if (!remote || remote.byteLength !== sodium.crypto_sign_PUBLICKEYBYTES) return
     const identity = b4a.toString(remote, 'hex')
     const host = (connection.rawStream && connection.rawStream.remoteHost) || identity
-    const source = crypto.createHmac('sha256', salt).update(sourceAddress(host)).digest('hex').slice(0, 16)
+    const source = hashSource(salt, host)
 
     let rpc
     try {
@@ -108,7 +108,7 @@ function attachInviteMailbox (blindPeer, opts = {}) {
       const envelope = v1.readEnvelope(request)
       // Every attempt is charged, refused ones too: hammering spends only
       // the hammering source's own allowance.
-      if (putBytes.add(source, Buffer.byteLength(envelope)) > config.protomuxDailyBytesPerSource) {
+      if (putBytes.add(source.id, Buffer.byteLength(envelope)) > config.protomuxDailyBytesPerSource) {
         metrics.inc('v1.putDaily')
         throw new Error('invite mailbox daily bytes exceeded')
       }
