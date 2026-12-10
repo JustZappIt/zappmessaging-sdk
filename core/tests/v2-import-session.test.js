@@ -141,13 +141,15 @@ test('never runs again: ended is final, in this instance and the next', async t 
 
 test('the 7-day window: ends while running, and stays ended across a restart', async t => {
   const env = session(t)
-  await env.s.start({ contacts: [peerKey()] })
+  await env.s.start({ contacts: [peerKey()], name: 'Mo' })
   env.c.pass(7 * DAY)
   await until(() => env.s._snapshot().state === 'ended', { what: 'the end' })
   const status = env.s._snapshot()
   assert.equal(status.endReason, 'limit')
   assert.equal(env.s._net, null, 'the network is down')
   assert.equal(status.contacts, 0, 'contacts are forgotten')
+  const stored = await env.kv.get('v2-import/session')
+  assert.deepEqual(Object.values(stored.data).filter(v => v !== null && (typeof v !== 'object' || Object.keys(v).length)), [], 'only the dates and the reason stay')
 
   // Paused at day 3, back at day 8: ended, without touching the network.
   const later = session(t)

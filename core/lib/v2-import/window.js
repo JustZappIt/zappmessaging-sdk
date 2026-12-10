@@ -176,9 +176,10 @@ class ImportWindow {
 }
 
 // What an ended session drops from its record: secrets it no longer needs
-// (group ids, signed requests), the contacts it looked up, and the cores it
-// would have fetched. Only the dates and the reason stay.
-const ENDED_DATA = Object.freeze({ contacts: [], links: [], groups: [], cores: [], seen: {}, invites: [] })
+// (group ids, signed requests), the contacts it looked up, the cores it
+// would have fetched, and the name it asked to join with. Only the dates and
+// the reason stay.
+const ENDED_DATA = Object.freeze({ contacts: [], links: [], groups: [], cores: [], seen: {}, invites: [], name: null })
 
 function corrupt (now, limitMs) {
   const t = finite(now) ? now : 0
