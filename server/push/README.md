@@ -41,8 +41,8 @@ Other answers: `400` malformed, `403` wrong secret or origin, `404`, `405`, `413
 | Management calls per subscription | 60 per hour |
 | Registrations | 120 per minute in all |
 | Requests | 12 000 per minute in all (a CPU guard) |
-| Subscriptions | 50 000. When full, the oldest one that has never had a delivery is evicted; a working one never is |
-| Revocations | 256 per subscription, 500 000 in all |
+| Subscriptions | 20 000. When full, the oldest one that has never had a delivery is evicted; a working one never is |
+| Revocations | 256 per subscription, 100 000 in all |
 | Token lifetime | 31 days at most (the client uses 30) |
 | Outbound | 8 in flight, 5000 queued, 10 s timeout |
 | Coalescing | one push per subscription per 10 s, plus at most one trailing push |

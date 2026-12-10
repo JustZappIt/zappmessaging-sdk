@@ -11,7 +11,8 @@ Type=simple
 User=zapp-push
 Group=zapp-push
 EnvironmentFile=/etc/zapp-push/push.env
-ExecStart=/usr/bin/node /opt/zapp-push/index.js
+# The heap cap makes V8 collect well before MemoryMax (config.js, "Bounds").
+ExecStart=/usr/bin/node --max-old-space-size=256 /opt/zapp-push/index.js
 Restart=on-failure
 RestartSec=5
 # Writes only aggregate lines (counts); never an IP, endpoint, token or key.
@@ -44,8 +45,8 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadOnlyPaths=/etc/zapp-push /opt/zapp-push
 
-# Bounded resources (the server bounds its own memory too).
-MemoryMax=256M
+# Bounded resources: the server bounds its own memory to fit (config.js).
+MemoryMax=512M
 TasksMax=64
 
 [Install]

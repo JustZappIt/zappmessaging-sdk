@@ -36,14 +36,18 @@ const DEFAULTS = Object.freeze({
   persistDebounceMs: 2000,
   maxTokenTtlMs: 31 * DAY_MS,
 
-  // Bounds (memory and disk).
-  maxSubscriptions: 50000,
+  // Bounds (memory and disk). An attacker can fill all of them within hours,
+  // so they are sized for that: a store full to every bound, with 1 KB
+  // endpoints, loads and saves within node's --max-old-space-size=256 and
+  // the unit's MemoryMax=512M (deploy/zapp-push.service). 50,000
+  // subscriptions and 500,000 revocations needed over 600 MB.
+  maxSubscriptions: 20000,
   maxRevocationsPerSubscription: 256,
-  maxRevocationsTotal: 500000,
+  maxRevocationsTotal: 100000,
   maxRevokeBatch: 64,
   maxBodyBytes: 8192, // a full revoke batch: 64 tokens of 60 characters
   maxEndpointBytes: 1024,
-  maxTrackedTokens: 200000,
+  maxTrackedTokens: 100000,
 
   // Abuse (g): 1 ping per 20 s per token with a small burst; a daily cap per
   // subscription; management calls per subscription; global guards.
