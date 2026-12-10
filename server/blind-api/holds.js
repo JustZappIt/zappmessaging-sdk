@@ -117,11 +117,13 @@ class HoldService {
       this.metrics.inc('holdRefused.' + reasonOf(err.message))
       throw new ApiError(403, err.message, { powBits: this.config.powBits })
     }
-    if (fresh && !this.limits.newCores.take('*')) throw this._limited('hold')
+    // Full first: a refused hold leaves no record, so the same stamped body
+    // could be sent again and again, each time spending the bucket for free.
     if (!record && this.held.size >= this.config.maxHeldCores) {
       this.metrics.inc('holdRefused.full')
       throw new ApiError(503, 'hold: blind peer full')
     }
+    if (fresh && !this.limits.newCores.take('*')) throw this._limited('hold')
     const acks = {}
     for (const t of parsed.tokens) if (record && record.acks[t]) acks[t] = record.acks[t]
     const entry = this.held.get(core) || { budget: 0, limit: null, floor: 0 }

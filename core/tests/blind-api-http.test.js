@@ -179,3 +179,17 @@ test('SR: releases of new cores, which need no proof of work, can\'t spend the n
   const honest = await writerCore(t, 1)
   assert.equal((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, honest.core, { tokens: [crypto.randomBytes(32)] })) })).status, 200)
 })
+
+test('SR: a stamped hold the full blind peer refuses can\'t be replayed to spend the new-core bucket', async t => {
+  const bp = await startRealBlindPeer(t, { api: { newCoresPerMinute: 3, maxHeldCores: 1 } })
+  const first = await writerCore(t, 1)
+  await bp.post('v3/blind/hold', await signed(bp, first.core, { tokens: [crypto.randomBytes(32)] }))
+  // Full: one proof of work, sent again and again, leaves no record.
+  const other = await writerCore(t, 1)
+  const body = JSON.stringify(await signed(bp, other.core, { tokens: [crypto.randomBytes(32)] }))
+  for (let i = 0; i < 3; i++) assert.equal((await call(bp, 'v3/blind/hold', { body })).status, 503)
+  // Once a hold is released, a new core's first hold still goes through.
+  await bp.post('v3/blind/hold', await signed(bp, first.core, { tokens: [], budget: 0, pow: false, seq: bp.clock.now() + 1 }))
+  const honest = await writerCore(t, 1)
+  assert.equal((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, honest.core, { tokens: [crypto.randomBytes(32)] })) })).status, 200)
+})
