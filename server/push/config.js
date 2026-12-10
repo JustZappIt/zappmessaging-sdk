@@ -41,7 +41,7 @@ const DEFAULTS = Object.freeze({
   maxRevocationsPerSubscription: 256,
   maxRevocationsTotal: 500000,
   maxRevokeBatch: 64,
-  maxBodyBytes: 4096,
+  maxBodyBytes: 8192, // a full revoke batch: 64 tokens of 60 characters
   maxEndpointBytes: 1024,
   maxTrackedTokens: 200000,
 
