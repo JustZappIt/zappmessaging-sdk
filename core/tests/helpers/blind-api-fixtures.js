@@ -93,6 +93,22 @@ async function blocksHeld (blindPeer, key) {
   }
 }
 
+/**
+ * Wait until the API has recorded that blocks below `n` of `key` arrived.
+ * What the blind peer stores (hypercore's bitfield) shows a block before the
+ * 'download' event the API records arrivals and recent bytes from: hypercore
+ * awaits a write in between. Wait for this before moving the clock, or under
+ * load a late event lands on the wrong side of the move.
+ */
+async function arrived (bp, key, n) {
+  const core = typeof key === 'string' ? key : hex(key)
+  await until(async () => {
+    await bp.api.flush()
+    const arrivals = await bp.api.state.get('a', core)
+    return !!arrivals && arrivals.cp.some(([length]) => length >= n)
+  })
+}
+
 const ackOf = (core, length, token) => hold.ackBody(core.key, length, token)
 
-module.exports = { DAY, hex, tempStore, writerCore, signed, upload, phone, mirrored, blocksHeld, ackOf }
+module.exports = { DAY, hex, tempStore, writerCore, signed, upload, phone, mirrored, blocksHeld, ackOf, arrived }

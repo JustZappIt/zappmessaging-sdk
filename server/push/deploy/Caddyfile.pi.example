@@ -1,0 +1,20 @@
+# /etc/caddy/Caddyfile on the Orange Pi. Caddy terminates TLS here, on the Pi,
+# so the relay box only ever forwards encrypted bytes. There is deliberately
+# no `log` directive anywhere: Caddy then writes no access log.
+{
+	admin off
+	# OWNER: an address for the certificate authority's expiry notices (optional).
+	# email OWNER-SUPPLIES@example.invalid
+}
+
+# OWNER: the push host name; its DNS A/AAAA records point at the relay box.
+push.example.invalid {
+	# Only the API: anything else is 404.
+	handle /v1/push/* {
+		reverse_proxy 127.0.0.1:8790
+	}
+	handle {
+		respond 404
+	}
+	header -Server
+}

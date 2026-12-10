@@ -18,6 +18,11 @@ const { ackToken, tokenHash } = require('../lib/v3/ack-tokens')
 async function dmPair (h) {
   const a = await h.createPeer()
   const b = await h.createPeer()
+  // Let both start-up catch-ups run before there is a conversation. Under
+  // load, setup can outlast the compressed start-up delay, and a catch-up
+  // that then finds the other peer not yet in its view rightly opens a
+  // blind-peer link before the test starts.
+  await Promise.all([a.started(), b.started()])
   const conv = await a.messenger.startDirect(b.hex)
   await b.messenger.drainMailbox()
   await a.messenger.drainMailbox()
@@ -52,6 +57,10 @@ test('online peers never touch the blind peer; Sending → Delivered', async (t)
 
   // Well past the 30 s check (compressed): still nothing at the blind peer.
   await new Promise(resolve => setTimeout(resolve, 2500))
+  // Nor does a catch-up (the app reopening, a push ping) with nobody absent:
+  // what the start-up catch-up, now run before the conversation, would check.
+  await until(() => a.messenger.view(conv).absent().length === 0 && b.messenger.view(conv).absent().length === 0, { what: 'both in view' })
+  await Promise.all([a.messenger.catchUp(), b.messenger.catchUp()])
   assert.deepEqual(h.blind.log.holds, [])
   assert.deepEqual(h.blind.log.adds, [])
   assert.equal(h.blind.links.length, 0)

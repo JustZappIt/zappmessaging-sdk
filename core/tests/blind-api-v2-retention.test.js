@@ -12,7 +12,7 @@ const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { until, sleep } = require('./helpers/blind-peer-net')
-const { DAY, hex, phone, mirrored, blocksHeld: heldOf } = require('./helpers/blind-api-fixtures')
+const { DAY, hex, phone, mirrored, blocksHeld: heldOf, arrived } = require('./helpers/blind-api-fixtures')
 
 const blocksHeld = (blindPeer, core) => heldOf(blindPeer, core.key)
 
@@ -126,7 +126,7 @@ test('T-7: a tombstone stops a full re-upload; the new blocks age out on their o
   // new arrivals and age out 30 days later (b3: stated plainly).
   await alice.register(dm)
   await until(async () => (await blocksHeld(bp.blindPeer, dm)).held.length === 5)
-  await bp.api.flush()
+  await arrived(bp, dm.key, 5)
   bp.clock.offset += 31 * DAY
   await bp.api.sweep()
   assert.equal((await blocksHeld(bp.blindPeer, dm)).held.length, 0)

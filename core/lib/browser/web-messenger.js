@@ -9,6 +9,7 @@
  *     relay: { links: () => new RelayConnection({ url, route, open, onChange }) },
  *     http: { request: (req) => transport.request(req) },
  *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp: the hold PoW (M8 pow.js)
+ *     push: { enabled: true },                    // optional: the P1 push client (web.push, for W15)
  *     sessions: { max: 4 }                        // conversations online at once
  *   })
  *   await web.open({ onprogress })                // lazily, when chats are first needed
@@ -25,6 +26,11 @@
  *   (http.js). Mailbox deposits are stamped with pow.js stampDeposit at
  *   `mailbox.powBits` (M7's server refuses them unstamped) unless W8 passes
  *   its own `mailbox.stamp` (e.g. one that runs in another worker).
+ * - push (P1): with `push.enabled`, a PushClient (v3/push-client.js) whose
+ *   calls go through the same HTTP seam (jsonCall) under the push-register
+ *   and push-ping classes, with its state in the sealed KV. `web.push` is it,
+ *   for W15 (vapidKey, register, status, unregister). Without it, `push`
+ *   passes through as the messenger's raw push seams.
  * - blind peer: hold/ack over HTTP, links over their own relay connections
  *   (blind-peer-link.js); `blindPeer.links` defaults to `relay.links`.
  * - crypto and randomness: sodium-universal resolves to lib/browser/sodium.js
@@ -44,8 +50,9 @@ const { DEFAULT_MAX_ONLINE } = require('../v3/online')
 const { IdbKV } = require('./idb-kv')
 const { relaySwarmFactory } = require('./relay-swarm')
 const { relayBlindPeer } = require('./blind-peer-link')
-const { corePost } = require('./http')
+const { corePost, jsonCall } = require('./http')
 const { stampDeposit } = require('../v3/pow')
+const { PushClient } = require('../v3/push-client')
 
 const DEFAULT_DB = 'zapp-chat'
 
@@ -76,6 +83,7 @@ function createWebMessenger (opts = {}) {
 
   const web = {
     messenger: null,
+    push: null,
     store: null,
     kv: null,
     opened: false,
@@ -99,6 +107,12 @@ function createWebMessenger (opts = {}) {
       await this.store.ready()
 
       const t = timers || { setTimeout, clearTimeout, setInterval, clearInterval }
+      let pushSeams = push
+      if (push && push.enabled === true) {
+        this.push = new PushClient({ call: jsonCall(http.request, { signal: calls.signal }), kv: this.kv, now, timers: t, delay: push.delay })
+        await this.push.ready()
+        pushSeams = this.push.seams()
+      }
       const blind = blindPeer
         ? relayBlindPeer({ publicKey: blindPeer.publicKey, links: blindPeer.links || relay.links, post, stamp: blindPeer.stamp, timers: t })
         : null
@@ -109,7 +123,7 @@ function createWebMessenger (opts = {}) {
         createSwarm: relaySwarmFactory({ links: relay.links, timers: t, startDelay: relay.startDelay }),
         mailbox: { post, stamp: mailbox.stamp || ((box, to) => stampDeposit(box, to, { bits: mailbox.powBits })) },
         blindPeer: blind,
-        push,
+        push: pushSeams,
         hooks,
         now,
         timers: t,
@@ -136,6 +150,7 @@ function createWebMessenger (opts = {}) {
 
     async close () {
       calls.abort()
+      if (this.push) this.push.close()
       if (this._opening) await this._opening.catch(() => {})
       if (this.messenger) await this.messenger.close()
       if (this.store) await this.store.close()

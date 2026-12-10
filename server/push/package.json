@@ -1,0 +1,15 @@
+{
+  "name": "zapp-push-sender",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zapp Web Push sender: opaque per-conversation tokens, empty-body VAPID pushes. No dependencies beyond Node.",
+  "main": "index.js",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "generate-vapid-key": "node scripts/generate-vapid-key.js"
+  }
+}
