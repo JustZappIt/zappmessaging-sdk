@@ -79,12 +79,50 @@ test('M7 (g) flood: a source spraying many recipients never evicts others\' mail
   for (const v of victims) assert.equal(count(s, v), 1)
 })
 
-test('M7 (g) after a restart nothing stored is "recent", so a flood can evict none of it', async t => {
-  const s = store(t, { diskBudgetBytes: 4 * BLOCK })
-  for (let i = 0; i < 4; i++) s.putV3(tag(), box(), 'flooder')
-  const again = new MailboxStore({ directory: s.directory, diskBudgetBytes: 4 * BLOCK })
-  assert.equal(again.total, 4 * BLOCK, 'the disk charge is rebuilt from file sizes')
-  assert.throws(() => again.putV3(tag(), box(), 'someone'), /is full/)
+test('H4 restart: what was stored before a restart ranks by day, so a flood present at the restart goes first and an earlier day\'s mail stays', async t => {
+  const s = store(t, { diskBudgetBytes: 8 * BLOCK })
+  const friend = tag()
+  s.putV3(friend, box(), 'friend')
+  const flood = []
+  for (let i = 0; i < 7; i++) {
+    const to = tag()
+    s.putV3(to, box(), 'flooder')
+    flood.push(to)
+  }
+  // Only file times survive a restart: the friend's from three days ago,
+  // the flood's from yesterday, a second apart.
+  const file = to => path.join(s.directory, 'v3', to + '.json')
+  const ago = ms => new Date(Date.now() - ms)
+  fs.utimesSync(file(friend), ago(3 * DAY), ago(3 * DAY))
+  flood.forEach((to, i) => fs.utimesSync(file(to), ago(DAY - i * 1000), ago(DAY - i * 1000)))
+
+  const again = new MailboxStore({ directory: s.directory, diskBudgetBytes: 8 * BLOCK })
+  assert.equal(again.total, 8 * BLOCK, 'the disk charge is rebuilt from file sizes')
+  for (let i = 0; i < 6; i++) again.putV3(tag(), box(), 'newcomer-' + i)
+  assert.deepEqual(flood.map(to => count(again, to)), [1, 0, 0, 0, 0, 0, 0], 'the flood\'s day goes, newest first')
+  assert.equal(count(again, friend), 1, 'an earlier, smaller day is untouched')
+  assert.equal(again.stats().evicted, 6)
+  // A depositor no smaller than any day, and larger than every source, is refused.
+  assert.throws(() => again.putV3(tag(), box(BLOCK + 1), 'big'), /is full/)
+  assert.equal(count(again, friend), 1)
+  assert.equal(count(again, flood[0]), 1)
+})
+
+test('H4 restart: entries from before a restart are evicted for the disk only, never to free bookkeeping', async t => {
+  const s = store(t)
+  const before = []
+  for (let i = 0; i < 3; i++) {
+    const to = tag()
+    s.putV3(to, box(), 'flooder')
+    before.push(to)
+  }
+  const again = new MailboxStore({ directory: s.directory, maxRecent: 2 })
+  again.putV3(tag(), box(), 'a')
+  again.putV3(tag(), box(), 'b')
+  // The bookkeeping is full, the disk is not, and no source is larger.
+  assert.throws(() => again.putV3(tag(), box(), 'c'), /is full/)
+  for (const to of before) assert.equal(count(again, to), 1)
+  assert.equal(again.stats().evicted, 0)
 })
 
 test('M7 (g), owner decision on H4: an entry older than 24 h stays evictable by a smaller depositor, even after the hourly prune', async t => {

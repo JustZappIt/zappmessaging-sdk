@@ -171,10 +171,15 @@ only, beside each of its entries, until the entry is acked, evicted or 30 days
 old. At most 100,000 entries are tracked (40 to 65 MB); when that is full, a
 deposit makes room the same way or is refused. Nothing about a depositor is
 written to disk. The salt is random per process, so a restart forgets every
-source: entries stored before it can't be evicted and stay until they are
-acked or age out. A flood that is on disk at a restart therefore stays for the
-rest of its 30 days. Through Nym many people share an exit address, so there
-proof of work is what a flood pays.
+source. Entries stored before it are then ranked by the day their file was
+last written (the file's own modification time): each day counts as one
+source, by its files' disk charge, newest file first, and only when the disk
+is short. A flood on disk at a restart is one or a few large days, so it goes
+first; an earlier day's mail is reached only once every larger day is down to
+its size. The cost: those entries no longer have their own sources, so a flood
+sent after a restart from many addresses, each smaller than a day, can reach
+them once the larger days are gone. Through Nym many people share an exit
+address, so there proof of work is what a flood pays.
 Listings are paged so a flooded mailbox stays drainable.
 
 An entry's id is a hash of what was deposited, and an ack leaves a small
