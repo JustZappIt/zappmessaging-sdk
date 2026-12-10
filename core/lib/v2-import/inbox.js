@@ -22,8 +22,18 @@ const methods = {
     try {
       for (const record of this.data.links) {
         if (!links.sendDue(record, this.now())) continue
-        await links.depositJoin(net.call, record)
+        try {
+          await links.depositJoin(net.call, record)
+        } catch (err) {
+          if (this._net !== net) return
+          // A link whose mailbox refuses must hold up neither the other
+          // links nor the next minute's tick: it waits, then tries again.
+          record.failedAt = this.now()
+          this._warn(err)
+          continue
+        }
         if (this._net !== net) return
+        record.failedAt = 0
         record.sendCount++
         record.lastSentAt = this.now()
         this._fastUntil = this.now() + this.options.fastWindowMs

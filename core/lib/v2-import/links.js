@@ -150,9 +150,13 @@ function admission (invite, sender, records, self) {
   }
 }
 
-/** Whether a waiting request should go (again): first send, then daily, three sends at most (as the phones). */
-function sendDue (record, now, { resendMs = 24 * 60 * 60 * 1000, maxSends = 3 } = {}) {
+/**
+ * Whether a waiting request should go (again): first send, then daily, three
+ * sends at most (as the phones). A deposit that failed waits `retryMs`.
+ */
+function sendDue (record, now, { resendMs = 24 * 60 * 60 * 1000, maxSends = 3, retryMs = 10 * 60 * 1000 } = {}) {
   if (!WAITING.has(record.status) || !record.request) return false
+  if (record.failedAt && now - record.failedAt < retryMs) return false
   return record.sendCount === 0 || (record.sendCount < maxSends && now - record.lastSentAt >= resendMs)
 }
 

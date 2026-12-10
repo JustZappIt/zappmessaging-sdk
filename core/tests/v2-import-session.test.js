@@ -275,6 +275,31 @@ test('link-join: a junk entry anyone can deposit never stops the drain', async t
   await until(() => (env.mailbox.boxes.get(env.self) || []).length === 0, { what: 'every entry acked' })
 })
 
+test('link-join: a link whose deposit fails holds up no other link, and waits before trying again', async t => {
+  const env = session(t)
+  const refused = othersGroup()
+  const fine = othersGroup()
+  const answer = env.mailbox.answer.bind(env.mailbox)
+  const target = hex(refused.material.rendezvous.publicKey)
+  let tries = 0
+  env.mailbox.answer = (path, body) => {
+    if (path === '/put' && body.recipient === target) {
+      tries++
+      throw Object.assign(new Error('mailbox full'), { status: 429 })
+    }
+    return answer(path, body)
+  }
+  await env.s.start()
+  await env.s.addLink(refused.link)
+  await env.s.addLink(fine.link)
+  await until(() => env.mailbox.open(fine.material.rendezvous).length === 1, { what: 'the second link\'s deposit' })
+  await new Promise(resolve => setTimeout(resolve, 200)) // ten ticks
+  assert.equal(tries, 1, 'not asked again at every tick')
+  assert.deepEqual(env.s._snapshot().links.map(l => l.status), ['requested', 'requested'])
+  env.c.pass(10 * 60 * 1000)
+  await until(() => tries === 2, { what: 'the retry after the wait' })
+})
+
 test('the constructor refuses what it can\'t run safely', () => {
   const base = { identity: crypto.keyPair(), kv: { get () {}, put () {} }, relay: { links: () => null }, http: { request () {} }, importer () {}, recovery: {} }
   assert.throws(() => new ImportSession({ ...base, relay: {} }), /relay.links/)
