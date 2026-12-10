@@ -29,6 +29,7 @@ async function fakePushService () {
   const svc = {
     requests: [],
     answers: new Map(), // path -> status or { status, headers }
+    delayMs: 0, // how long each answer takes
     server: null,
     base: null
   }
@@ -39,8 +40,10 @@ async function fakePushService () {
       svc.requests.push({ path: req.url, method: req.method, headers: req.headers, bytes })
       const a = svc.answers.get(req.url) ?? 201
       const { status, headers = {} } = typeof a === 'number' ? { status: a } : a
-      res.writeHead(status, headers)
-      res.end()
+      setTimeout(() => {
+        res.writeHead(status, headers)
+        res.end()
+      }, svc.delayMs)
     })
   })
   await new Promise(resolve => svc.server.listen(0, '127.0.0.1', resolve))
