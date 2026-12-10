@@ -377,6 +377,13 @@ class Delivery {
       slot = { link: null, cores: new Set(), idleSince: 0, opening: null }
       this.links.set(rec.conv, slot)
     }
+    // A link whose stream has gone (the browser's relay link dropped) never
+    // comes back by itself: open a fresh one and add its cores again.
+    if (slot.link && (slot.link.stream.destroying || slot.link.stream.destroyed)) {
+      slot.link.close().catch(() => {})
+      slot.link = null
+      slot.cores.clear()
+    }
     if (!slot.link) {
       if (!slot.opening) slot.opening = this.client.connect(hcrypto.keyPair()).finally(() => { slot.opening = null })
       try {
