@@ -58,7 +58,18 @@ test('crypto fill: noclamp refuses what libsodium refuses', () => {
   identity[0] = 1 // the neutral element: small order
   const n = b4a.alloc(32)
   native.randombytes_buf(n)
-  for (const [scalar, point] of [[zero, pk], [n, identity], [n, b4a.alloc(32, 0xff)]]) {
+  // A mixed-order point (a good point plus one of order 8): not small order,
+  // but off the prime-order subgroup. A non-canonical encoding (y = p + 2).
+  // Scalars that reduce to zero: L, and 2^255 (only the bit that is cleared).
+  const { ed25519 } = require('@noble/curves/ed25519.js')
+  const order8 = ed25519.Point.fromHex('c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a')
+  const mixed = b4a.from(ed25519.Point.fromBytes(pk).add(order8).toBytes())
+  const le = (x) => { const out = b4a.alloc(32); for (let i = 0; i < 32; i++, x >>= 8n) out[i] = Number(x & 0xffn); return out }
+  const nonCanonical = le(2n ** 255n - 19n + 2n)
+  const top = b4a.alloc(32)
+  top[31] = 0x80
+  const cases = [[zero, pk], [n, identity], [n, b4a.alloc(32, 0xff)], [n, mixed], [n, nonCanonical], [le(ed25519.Point.Fn.ORDER), pk], [top, pk]]
+  for (const [scalar, point] of cases) {
     assert.throws(() => nativeNoclamp(scalar, point))
     assert.throws(() => fillNoclamp(scalar, point))
   }
