@@ -202,8 +202,7 @@ test('H4: the depositor bookkeeping is bounded; a flood that fills it is evicted
 })
 
 test('SR follow-up: phones\' v1 mail and the web\'s v3 mail have their own disk budgets; a v1 flood can\'t evict web invites', async t => {
-  // diskBudgetBytes is the single budget of earlier builds, here the sum.
-  const s = store(t, { diskBudgetBytes: 8 * BLOCK, v1DiskBudgetBytes: 4 * BLOCK, v3DiskBudgetBytes: 4 * BLOCK })
+  const s = store(t, { v1DiskBudgetBytes: 4 * BLOCK, v3DiskBudgetBytes: 4 * BLOCK })
   const v1Put = (into, source) => {
     const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
     into.put(to, phone.encryptInvite({ type: 'direct_invite' }, hcrypto.keyPair(), to), null, source)
@@ -652,6 +651,22 @@ test('SR: the nonce table outlives what the HTTP limits let through', () => {
   const { resolve } = require('../../server/mailbox/config')
   assert.ok(nonceTableSize(resolve({}), 10 * 60 * 1000) >= 10 * (600 + 12000))
   assert.ok(nonceTableSize(resolve({ maxV3RequestsPerMinute: 60000 }), 10 * 60 * 1000) >= 10 * 60600)
+})
+
+test('SR follow-up: a deploy that still sets the single INVITE_MAILBOX_DISK_BUDGET gets it split, never the defaults; set beside the new ones, startup fails', () => {
+  const { fromEnv, resolve, DEFAULTS } = require('../../server/mailbox/config')
+  const budgets = env => {
+    const c = resolve(fromEnv(env))
+    return [c.v1DiskBudgetBytes, c.v3DiskBudgetBytes]
+  }
+  assert.deepEqual(budgets({}), [DEFAULTS.v1DiskBudgetBytes, DEFAULTS.v3DiskBudgetBytes])
+  assert.deepEqual(budgets({ INVITE_MAILBOX_DISK_BUDGET: '2gb' }), [500 * 1000 * 1000, 1500 * 1000 * 1000])
+  assert.deepEqual(budgets({ INVITE_MAILBOX_V1_DISK_BUDGET: '100mb' }), [100 * 1000 * 1000, DEFAULTS.v3DiskBudgetBytes])
+  assert.throws(() => budgets({ INVITE_MAILBOX_DISK_BUDGET: '1gb', INVITE_MAILBOX_V3_DISK_BUDGET: '750mb' }), /INVITE_MAILBOX_DISK_BUDGET/)
+  assert.throws(() => budgets({ INVITE_MAILBOX_DISK_BUDGET: '0' }), /invalid disk budget/)
+  // The same for a caller passing options, as tests and wrappers do.
+  const c = resolve({ diskBudgetBytes: 8 * BLOCK })
+  assert.deepEqual([c.v1DiskBudgetBytes, c.v3DiskBudgetBytes], [2 * BLOCK, 6 * BLOCK])
 })
 
 test('SR (b3): a write cut short leaves no file that outlives the 30 days', async t => {

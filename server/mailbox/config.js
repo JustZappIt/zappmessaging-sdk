@@ -110,8 +110,11 @@ function fromEnv (env = process.env) {
     maxBytesPerRecipient: bytes(env.INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipient),
     maxBytesPerRecipientV3: bytes(env.INVITE_MAILBOX_V3_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipientV3),
     dailyDepositsPerRecipient: integer(env.INVITE_MAILBOX_DAILY_DEPOSITS, DEFAULTS.dailyDepositsPerRecipient),
-    v1DiskBudgetBytes: bytes(env.INVITE_MAILBOX_V1_DISK_BUDGET, DEFAULTS.v1DiskBudgetBytes),
-    v3DiskBudgetBytes: bytes(env.INVITE_MAILBOX_V3_DISK_BUDGET, DEFAULTS.v3DiskBudgetBytes),
+    // Unset stays undefined, so resolve() can tell a legacy single budget
+    // from the defaults.
+    v1DiskBudgetBytes: bytes(env.INVITE_MAILBOX_V1_DISK_BUDGET, undefined),
+    v3DiskBudgetBytes: bytes(env.INVITE_MAILBOX_V3_DISK_BUDGET, undefined),
+    diskBudgetBytes: bytes(env.INVITE_MAILBOX_DISK_BUDGET, undefined),
     powBits: integer(env.INVITE_MAILBOX_POW_BITS, DEFAULTS.powBits),
     sweepIntervalMs: integer(env.INVITE_MAILBOX_SWEEP_INTERVAL_MS, DEFAULTS.sweepIntervalMs)
   }
@@ -125,6 +128,18 @@ function resolve (opts = {}) {
     if (value === undefined || value === null) continue
     if (typeof DEFAULTS[key] === 'number' && !(Number.isSafeInteger(value) && value > 0) && !(key === 'powBits' && value === 0)) continue
     out[key] = value
+  }
+  // Earlier builds had one budget for both kinds (INVITE_MAILBOX_DISK_BUDGET).
+  // A deploy that still sets it gets it split as the defaults are, never the
+  // defaults silently; set beside either share's own, it is ambiguous.
+  const legacy = opts.diskBudgetBytes
+  if (legacy !== undefined && legacy !== null) {
+    if (opts.v1DiskBudgetBytes != null || opts.v3DiskBudgetBytes != null) {
+      throw new Error('invite mailbox: the single disk budget (INVITE_MAILBOX_DISK_BUDGET) is replaced by INVITE_MAILBOX_V1_DISK_BUDGET and INVITE_MAILBOX_V3_DISK_BUDGET; set only those')
+    }
+    if (!Number.isSafeInteger(legacy) || legacy <= 0) throw new Error('invite mailbox: invalid disk budget')
+    out.v1DiskBudgetBytes = Math.floor(legacy * DEFAULTS.v1DiskBudgetBytes / (DEFAULTS.v1DiskBudgetBytes + DEFAULTS.v3DiskBudgetBytes))
+    out.v3DiskBudgetBytes = legacy - out.v1DiskBudgetBytes
   }
   if (!Array.isArray(out.corsOrigins)) throw new Error('invite mailbox: corsOrigins must be a list')
   if (typeof out.sourceHeader !== 'string') throw new Error('invite mailbox: sourceHeader must be a string')

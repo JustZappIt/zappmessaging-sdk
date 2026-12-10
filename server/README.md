@@ -50,7 +50,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT` | `262144` | Byte budget per v1 (phone) mailbox |
 | `INVITE_MAILBOX_V3_MAX_BYTES_PER_RECIPIENT` | `1048576` | Byte budget per v3 mailbox: ten full 96 KiB group invites |
 | `INVITE_MAILBOX_DAILY_DEPOSITS` | `50` | Deposits one source may make to one mailbox per day |
-| `INVITE_MAILBOX_V1_DISK_BUDGET` | `250mb` | The phones' v1 share of the store, in 4 KiB blocks per file; v1 mail is evicted only within it (with the next, replaces the old 10,000-entry ceiling and the single `INVITE_MAILBOX_DISK_BUDGET`) |
+| `INVITE_MAILBOX_V1_DISK_BUDGET` | `250mb` | The phones' v1 share of the store, in 4 KiB blocks per file; v1 mail is evicted only within it (with the next, replaces the old 10,000-entry ceiling and the single `INVITE_MAILBOX_DISK_BUDGET`; a deploy that still sets only that one gets it split a quarter and three quarters, and setting it beside either of these fails at startup) |
 | `INVITE_MAILBOX_V3_DISK_BUDGET` | `750mb` | The web's v3 share, the same way: a v1 flood can't evict web invites, nor a v3 flood phones' |
 | `INVITE_MAILBOX_POW_BITS` | `19` | Proof-of-work zero bits per 32 KiB of a v3 deposit; the web client stamps at 19, so raise both together |
 | `INVITE_MAILBOX_CORS_ORIGINS` | `https://app.justzappit.xyz` | Browser origins allowed on the v3 routes |
