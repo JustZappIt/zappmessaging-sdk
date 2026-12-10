@@ -115,6 +115,7 @@ test('acks: only a held token is accepted; addCore only after a hold', async (t)
   assert.equal(bp.log.acks.length, 1)
   assert.ok(BlindPeerClient.refused(Object.assign(new Error('x'), { status: 403 })))
   assert.ok(!BlindPeerClient.refused(new Error('network')))
+  assert.ok(!BlindPeerClient.refused(Object.assign(new Error('slow down'), { status: 429 })), 'a rate limit is retried')
 })
 
 function fakeTimers () {

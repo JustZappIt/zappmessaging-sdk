@@ -1,0 +1,139 @@
+'use strict'
+
+/**
+ * M8 pieces on their own: the byte-scaled proof of work, the server's copy
+ * of the wire code, config parsing, bounded limiters and arrival checkpoints.
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const b4a = require('b4a')
+const crypto = require('hypercore-crypto')
+const pow = require('../lib/v3/pow')
+const { BUDGET_UNIT, MAX_BUDGET } = require('../lib/v3/hold')
+const { drifted } = require('../../scripts/sync-server-wire')
+const config = require('../../server/blind-api/config')
+const { KeyedLimiter, ByteMeter, KeyedMutex } = require('../../server/blind-api/limits')
+const { note, agedLength, dropAged, valid } = require('../../server/blind-api/arrivals')
+
+const core = () => b4a.toString(crypto.randomBytes(32), 'hex')
+
+test('pow: one unit per started MiB of budget, each bound to the core and the unit count', async () => {
+  assert.equal(pow.unitsFor(1), 1)
+  assert.equal(pow.unitsFor(BUDGET_UNIT), 1)
+  assert.equal(pow.unitsFor(BUDGET_UNIT + 1), 2)
+  assert.equal(pow.unitsFor(MAX_BUDGET), MAX_BUDGET / BUDGET_UNIT)
+  const c = core()
+  const stamp = await pow.stampHold({ core: c, budget: 3 * BUDGET_UNIT }, { bits: 6 })
+  assert.equal(stamp.nonces.length, 3)
+  assert.equal(pow.verifyHoldStamp(stamp, { core: c, budget: 3 * BUDGET_UNIT, bits: 6 }), 3)
+  assert.equal(pow.verifyHoldStamp(stamp, { core: c, budget: 2 * BUDGET_UNIT + 1, bits: 6 }), 3, 'any budget in the same units')
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: 3 * BUDGET_UNIT, bits: 7 }), /too weak/)
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: 4 * BUDGET_UNIT, bits: 6 }), /wrong unit count/)
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: BUDGET_UNIT, bits: 6 }), /wrong unit count/)
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: core(), budget: 3 * BUDGET_UNIT, bits: 6 }), /invalid/)
+})
+
+test('pow: malformed stamps are refused, never thrown past the check', () => {
+  const need = { core: core(), budget: BUDGET_UNIT, bits: 4 }
+  const bad = [
+    undefined, null, 7, 'x', [], {}, { v: 2, bits: 4, nonces: ['00'] },
+    { v: 1, bits: 'many', nonces: ['0000000000000000'] },
+    { v: 1, bits: 99, nonces: ['0000000000000000'] },
+    { v: 1, bits: 4, nonces: 'zz' },
+    { v: 1, bits: 4, nonces: [12] },
+    { v: 1, bits: 4, nonces: ['xyz'] },
+    { v: 1, bits: 4, nonces: ['00'.repeat(9)] },
+    { v: 1, bits: 4, nonces: Array(5000).fill('0000000000000000') }
+  ]
+  for (const stamp of bad) assert.throws(() => pow.verifyHoldStamp(stamp, need), /^Error: pow: /)
+  assert.equal(pow.leadingZeroBits(b4a.from([0, 0, 0x10])), 19)
+})
+
+test('the server\'s copy of the shared wire code matches core/lib/v3', () => {
+  assert.deepEqual(drifted(), [], 'run node scripts/sync-server-wire.js')
+})
+
+test('config: environment parsing, with bad values refused at start-up', () => {
+  const c = config.fromEnv({
+    BLIND_API_HTTP_PORT: '5000',
+    BLIND_API_CORS_ORIGINS: 'https://a.example, https://b.example',
+    BLIND_API_V2_SWEEP_FROM: '2027-02-01T00:00:00Z',
+    BLIND_API_HOST_DAILY_BYTES: '300mb',
+    BLIND_API_HOST_CAPS: '203.0.113.5=20gb,198.51.100.7=5gb',
+    BLIND_API_POW_BITS: '16'
+  })
+  assert.equal(c.httpPort, 5000)
+  assert.deepEqual(c.corsOrigins, ['https://a.example', 'https://b.example'])
+  assert.equal(c.v2SweepFrom, Date.parse('2027-02-01T00:00:00Z'))
+  assert.equal(c.hostDailyBytes, 300 * 1000 * 1000)
+  assert.deepEqual(c.hostCaps, { '203.0.113.5': 20e9, '198.51.100.7': 5e9 })
+  assert.equal(c.powBits, 16)
+
+  const d = config.resolve(config.fromEnv({}))
+  assert.equal(d.httpHost, '127.0.0.1', 'loopback by default')
+  assert.deepEqual(d.corsOrigins, ['https://app.justzappit.xyz'])
+  assert.equal(d.v2SweepFrom, null, 'the v2 sweep is off until configured')
+  assert.equal(d.capMs, 30 * config.DAY)
+
+  for (const env of [{ BLIND_API_HTTP_PORT: 'x' }, { BLIND_API_V2_SWEEP_FROM: 'soon' }, { BLIND_API_HOST_CAPS: 'nocap' }, { BLIND_API_HOST_DAILY_BYTES: '-1' }, { BLIND_API_POW_BITS: '1.5' }]) {
+    assert.throws(() => config.fromEnv(env), /blind api/)
+  }
+  assert.throws(() => config.resolve({ powBits: 40 }), /powBits/)
+})
+
+test('limits: token buckets refill, and no map grows past its ceiling', async () => {
+  let now = 0
+  const limiter = new KeyedLimiter({ ratePerMinute: 2, maxKeys: 100, now: () => now })
+  assert.ok(limiter.take('a'))
+  assert.ok(limiter.take('a'))
+  assert.ok(!limiter.take('a'))
+  now += 30000
+  assert.ok(limiter.take('a'))
+  for (let i = 0; i < 1000; i++) limiter.take('k' + i)
+  assert.equal(limiter.size, 100)
+
+  const meter = new ByteMeter({ windowMs: 1000, maxKeys: 10, now: () => now })
+  meter.add('host', 500)
+  now += 500
+  meter.add('host', 500)
+  assert.equal(meter.get('host'), 1000)
+  now += 1000
+  assert.ok(meter.get('host') < 1000, 'the window slides')
+  now += 5000
+  assert.equal(meter.get('host'), 0)
+  for (let i = 0; i < 100; i++) meter.add('c' + i, i)
+  assert.equal(meter.ranked().length, 10)
+  assert.equal(meter.ranked()[0].key, 'c99')
+
+  const mutex = new KeyedMutex()
+  const order = []
+  await Promise.all([1, 2, 3].map(n => mutex.run('x', async () => {
+    order.push('start' + n)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    order.push('end' + n)
+  })))
+  assert.deepEqual(order, ['start1', 'end1', 'start2', 'end2', 'start3', 'end3'])
+  assert.equal(mutex.size, 0, 'no lock outlives its runs')
+})
+
+test('arrival checkpoints: each block ages from its own arrival, coalesced and capped', () => {
+  const opts = { intervalMs: 100, max: 3 }
+  const cps = []
+  note(cps, 2, 0, opts)
+  note(cps, 3, 50, opts) // within the interval: joins the first, ages early
+  note(cps, 5, 200, opts)
+  assert.equal(note(cps, 4, 300, opts), false, 'a shorter length is no news')
+  assert.deepEqual(cps, [[3, 0], [5, 200]])
+  assert.equal(agedLength(cps, 100), 3)
+  assert.equal(agedLength(cps, 199), 3)
+  assert.equal(agedLength(cps, 200), 5)
+  note(cps, 6, 400, opts)
+  note(cps, 9, 600, opts)
+  assert.equal(cps.length, 3, 'capped')
+  assert.deepEqual(cps[0], [5, 0], 'the two oldest merged, dated to the older')
+  dropAged(cps, 450)
+  assert.deepEqual(cps, [[9, 600]])
+  assert.ok(valid(cps))
+  for (const v of [null, {}, [[1]], [['a', 1]], [[1, 2, 3]], [[-1, 0]]]) assert.ok(!valid(v))
+})

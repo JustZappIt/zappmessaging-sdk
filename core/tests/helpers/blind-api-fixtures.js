@@ -1,0 +1,98 @@
+'use strict'
+
+/**
+ * Shared pieces for the M8 tests: v3 writer cores with signed, stamped
+ * holds; uploads over the real link; phones on the shipped blind-peering
+ * client; and what the blind peer still stores.
+ */
+
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const b4a = require('b4a')
+const crypto = require('hypercore-crypto')
+const Corestore = require('corestore')
+const BlindPeering = require('blind-peering')
+const hold = require('../../lib/v3/hold')
+const { tokenHash } = require('../../lib/v3/ack-tokens')
+const { stampHold } = require('../../lib/v3/pow')
+const { until } = require('./blind-peer-net')
+
+const DAY = 24 * 60 * 60 * 1000
+const hex = b => b4a.toString(b, 'hex')
+
+function tempStore (t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const store = new Corestore(dir)
+  t.after(async () => { await store.close(); fs.rmSync(dir, { recursive: true, force: true }) })
+  return store
+}
+
+/** A v3-shaped writer core (quorum 1, one ed25519 signer) with `blocks` blocks. */
+async function writerCore (t, blocks = 3, size = 100) {
+  const store = tempStore(t, 'zapp-m8-w-')
+  const core = store.get({ name: 'writer' })
+  await core.ready()
+  for (let i = 0; i < blocks; i++) await core.append(crypto.randomBytes(size))
+  return { store, core, key: hex(core.key) }
+}
+
+/** A signed hold for `core` on the API's clock, stamped unless pow is false. */
+async function signed (bp, core, { tokens, start = 0, budget = hold.BUDGET_UNIT, seq, ts, pow = true } = {}) {
+  const now = bp.clock.now()
+  const body = hold.signHold(core.keyPair, { seq: seq ?? now, ts: ts ?? now, start, budget, tokens: tokens.map(t => tokenHash(t)) })
+  if (pow) body.pow = await stampHold({ core: body.core, budget }, { bits: bp.api.config.powBits })
+  return body
+}
+
+/** Upload `core` over a fresh link, the way delivery.js does. */
+async function upload (bp, core, opts = {}) {
+  const link = await bp.connect({ keyPair: crypto.keyPair(), ...opts })
+  core.replicate(link.stream)
+  await link.addCore(core.key)
+  return link
+}
+
+/** A phone on the shipped blind-peering client; each register() is a fresh connection. */
+function phone (t, network, blindPeer, { host } = {}) {
+  const store = tempStore(t, 'zapp-m8-phone-')
+  const keyPair = crypto.keyPair()
+  const peerings = []
+  t.after(async () => { for (const p of peerings) await p.close() })
+  return {
+    store,
+    keyPair,
+    async register (core, opts = {}) {
+      const peering = new BlindPeering(network.dht(keyPair, { host }), store, { keys: [blindPeer.swarm.keyPair.publicKey], pick: 1 })
+      peering.keyPair = keyPair
+      peerings.push(peering)
+      await peering.addCore(core, { priority: 1, announce: false, ...opts })
+      return peering
+    }
+  }
+}
+
+async function mirrored (blindPeer, core) {
+  await until(async () => {
+    await blindPeer.flush()
+    const record = await blindPeer.db.getCoreRecord(core.key)
+    return record && record.length === core.length && record.bytesAllocated > 0
+  })
+}
+
+/** Which blocks of `key` the blind peer stores, and the length it knows. */
+async function blocksHeld (blindPeer, key) {
+  const copy = blindPeer.store.get({ key })
+  await copy.ready()
+  try {
+    const held = []
+    for (let i = 0; i < copy.length; i++) if (await copy.has(i)) held.push(i)
+    return { length: copy.length, held }
+  } finally {
+    await copy.close()
+  }
+}
+
+const ackOf = (core, length, token) => hold.ackBody(core.key, length, token)
+
+module.exports = { DAY, hex, tempStore, writerCore, signed, upload, phone, mirrored, blocksHeld, ackOf }
