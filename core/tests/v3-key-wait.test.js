@@ -224,3 +224,25 @@ test('key wait: a send made while the wait is still being saved is queued, not w
   await removing
   assert.deepEqual(a.messenger.keyStatus(conv).queued, [r.id])
 })
+
+test('key wait: the queue goes out when the key arrives even if our join to the owner can\'t be deposited', { timeout: 90000 }, async (t) => {
+  const h = await harness(t)
+  const m = await h.createPeer()
+  const owner = await h.createPeer()
+  const flaky = flakyMailbox(h.server, [tagOf(owner)])
+  const a = await h.createPeer({ options: OPTIONS, mailbox: flaky.transport })
+  const conv = await formGroup(owner, [a, m])
+  const sent = []
+  a.messenger.on('queued-sent', (e) => sent.push(e))
+
+  flaky.gate.on = true // a's group-join after the re-key fails
+  owner.messenger.removeFromGroup(conv, m.hex).catch(() => {})
+  await until(() => a.messenger.keyStatus(conv), { what: 'a read the removal' })
+  const r = await a.messenger.send(conv, { text: 'queued' })
+  if (r.queued) {
+    await until(() => sent.length === 1, { what: 'the queue sent under the new key', timeout: 30000 })
+    assert.equal(a.messenger.conversation(conv).coreEpoch(sent[0].coreKey), 1)
+  }
+  await until(() => a.messenger.keyStatus(conv) === null, { what: 'the wait ended', timeout: 30000 })
+  assert.equal(a.messenger.conversation(conv).joinPending, true, 'the join is still to be sent')
+})

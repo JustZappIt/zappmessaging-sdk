@@ -169,7 +169,11 @@ class KeyWait {
       w.drainTimer = null
       if (this.waits.get(id) !== w || w.gen !== gen || this.m.closed) return
       await this._drain()
-      if (this.waits.get(id) !== w || w.gen !== gen || w.flushing) return
+      if (this.waits.get(id) !== w || w.gen !== gen) return
+      // The key is here but the queue wasn't sent: the re-key switched the
+      // epoch, then its join deposit failed before _onRekey reached advanced().
+      const state = this.m.states.get(id)
+      if (state && state.epoch > w.epoch && !w.flushing) return this.advanced(state).catch(err => this.m.emit('warning', err))
       w.delay = Math.min(Math.max(w.delay * 2, this.drainMinMs), this.drainMaxMs)
       this._schedule(id, w, gen, w.delay)
     }, delay)
