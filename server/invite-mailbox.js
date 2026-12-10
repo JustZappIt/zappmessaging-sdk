@@ -34,6 +34,7 @@ const { Metrics } = require('./blind-api/metrics')
 const PROTOCOL = 'zapp-invite-mailbox'
 const CHANNEL_ID = b4a.from('zi')
 const MAX_TRACKED_NONCES = 10000
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000
 
 /**
  * Serve the mailbox on a blind peer's swarm, and over HTTP for the web and
@@ -126,7 +127,9 @@ function attachInviteMailbox (blindPeer, opts = {}) {
     sweep().catch(() => metrics.inc('sweep.errors'))
     const daily = setInterval(() => sweep().catch(() => metrics.inc('sweep.errors')), config.sweepIntervalMs)
     const report = setInterval(logMetrics, config.metricsIntervalMs)
-    for (const t of [daily, report]) {
+    // Depositor bookkeeping (hashed addresses) lives about 24 h, not 48.
+    const prune = setInterval(() => store.prune(), PRUNE_INTERVAL_MS)
+    for (const t of [daily, report, prune]) {
       if (t.unref) t.unref()
       timers.push(t)
     }

@@ -318,12 +318,21 @@ class MailboxStore {
     return r && r.at >= this.now() - RECENT_MS ? r : null
   }
 
-  /** Recent-deposit bookkeeping older than 24 h goes; stacks lose stale ids. */
-  _pruneRecent () {
+  /**
+   * Recent-deposit bookkeeping older than 24 h goes; stacks lose stale ids;
+   * a daily-cap bucket untouched for 24 h is full again, so it goes too (it
+   * pairs a source with a mailbox). Run hourly and by the sweep.
+   */
+  prune () {
     const cutoff = this.now() - RECENT_MS
     for (const [id, r] of this.recent) {
       if (r.at >= cutoff) break
       this.recent.delete(id)
+    }
+    // Buckets are kept in order of last use, so the stale ones come first.
+    for (const [k, b] of this.daily.buckets) {
+      if (b.at >= cutoff) break
+      this.daily.buckets.delete(k)
     }
     for (const [source, stack] of this.bySource) {
       const live = stack.filter(id => this.recent.has(id))
@@ -346,7 +355,7 @@ class MailboxStore {
       removed += this._read(key).pruned
       if (++files % SWEEP_YIELD_EVERY === 0) await new Promise(resolve => setImmediate(resolve))
     }
-    this._pruneRecent()
+    this.prune()
     return { files, removed }
   }
 

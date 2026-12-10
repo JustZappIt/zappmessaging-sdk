@@ -212,6 +212,13 @@ test('M7 bounded memory: the recent index, the nonce table and the per-key limit
   assert.ok(s.recent.size <= 50)
   await s.sweep()
   assert.ok([...s.bySource.values()].reduce((n, st) => n + st.length, 0) <= 50, 'stacks drop stale ids at the sweep')
+  assert.ok(s.daily.size > 0)
+  // A day on, the hourly prune forgets which source deposited where.
+  s.clock.offset += DAY + 1000
+  s.prune()
+  assert.equal(s.recent.size, 0)
+  assert.equal(s.bySource.size, 0)
+  assert.equal(s.daily.size, 0, 'no daily-cap bucket outlives its day')
 
   const nonces = new NonceTable({ maxAgeMs: 60000, max: 100 })
   for (let i = 0; i < 1000; i++) nonces.use('k' + i)
