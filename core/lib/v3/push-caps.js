@@ -67,7 +67,13 @@ class PushCaps {
     }
     const cap = await this.issue({ conversationId, member })
     if (!cap || !b4a.isBuffer(cap.token) || cap.token.byteLength === 0 || cap.token.byteLength > MAX_TOKEN_BYTES) return null
-    book.issued[member] = { token: b4a.toString(cap.token, 'hex'), expiresAt: cap.expiresAt }
+    // The member still holds the token this replaces until it expires, so a
+    // removal must revoke that one too: keep it as `prev`.
+    const live = (c) => c && c.expiresAt > this.now()
+    if (live(have) && live(have.prev) && typeof this.revoke === 'function') await this.revoke(b4a.from(have.prev.token, 'hex'))
+    const entry = { token: b4a.toString(cap.token, 'hex'), expiresAt: cap.expiresAt }
+    if (live(have)) entry.prev = { token: have.token, expiresAt: have.expiresAt }
+    book.issued[member] = entry
     await this._save(conversationId)
     return cap
   }
@@ -101,7 +107,10 @@ class PushCaps {
     delete book.issued[member]
     delete book.received[member]
     await this._save(conversationId)
-    if (issued && typeof this.revoke === 'function') await this.revoke(b4a.from(issued.token, 'hex'))
+    if (issued && typeof this.revoke === 'function') {
+      await this.revoke(b4a.from(issued.token, 'hex'))
+      if (issued.prev && issued.prev.expiresAt > this.now()) await this.revoke(b4a.from(issued.prev.token, 'hex'))
+    }
     return !!issued
   }
 

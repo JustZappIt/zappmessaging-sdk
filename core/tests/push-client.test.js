@@ -189,7 +189,15 @@ test('tokens are re-issued once half their life is gone', async (t) => {
   p.clock.advance(14 * DAY)
   assert.ok(b4a.equals((await caps.capFor('conv', 'bob')).token, first.token))
   p.clock.advance(2 * DAY)
-  assert.ok(!b4a.equals((await caps.capFor('conv', 'bob')).token, first.token))
+  const second = await caps.capFor('conv', 'bob')
+  assert.ok(!b4a.equals(second.token, first.token))
+
+  // Bob still holds the first token, valid for 14 more days: removal revokes both.
+  const ping = (token) => p.raw('/v1/push/ping', { body: { token: Buffer.from(token).toString('base64url') } })
+  assert.ok(await caps.memberRemoved('conv', 'bob'))
+  await c.flush()
+  assert.equal((await ping(first.token)).status, 410, 'the replaced token is revoked too')
+  assert.equal((await ping(second.token)).status, 410)
 })
 
 test('VAPID rotation: status says stale-key, the client re-subscribes with the new key, the old one is unregistered', async (t) => {
