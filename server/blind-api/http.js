@@ -7,6 +7,7 @@
  *
  *   POST /v3/blind/hold   → { ok: true } | { ok: true, purged: true }
  *   POST /v3/blind/ack    → { ok: true }
+ *   POST /v3/blind/history → a page of the signed listing (M9, history.js)
  *   OPTIONS               → CORS preflight, for the configured origins only
  *
  * Errors are { error } with 400 (malformed), 403 (refused: bad signature,
@@ -16,7 +17,7 @@
  *
  * Nothing here logs a request: no address, no key, no body. Every failure is
  * caught per request, so malformed input can't take the process down.
- * Further routes (M9's history listing) register through `routes`.
+ * Further routes register through `routes` (index.js adds M9's listing).
  */
 
 const http = require('http')

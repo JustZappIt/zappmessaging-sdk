@@ -3,7 +3,7 @@
 /**
  * The v3 blind-peer API (v4 plan, PR M8): `hold` and `ack` over HTTPS, the
  * registration gate, retention and abuse controls, attached to the running
- * blind peer.
+ * blind peer; and M9's signed history listing (history.js).
  *
  *   const api = await attachBlindApi(blindPeer, { directory, ...config })
  *   await api.listenHttp()          // loopback; Caddy in front
@@ -24,6 +24,8 @@ const { Metrics } = require('./metrics')
 const { attachPeer } = require('./peer')
 const { HoldService } = require('./holds')
 const { Retention } = require('./retention')
+const { HistoryService } = require('./history')
+const { PATH: HISTORY_PATH } = require('./wire/history')
 const { createHttpServer, createRoutes } = require('./http')
 
 const GROWTH_FLUSH_MS = 10 * 1000
@@ -64,7 +66,9 @@ async function attachBlindApi (blindPeer, opts = {}) {
   const retention = new Retention({ blindPeer, state, peer, holds, growth, mutex, config, metrics, now, log })
   await retention.markDeploy()
 
+  const history = new HistoryService({ blindPeer, held, config, metrics, now })
   const routes = createRoutes(holds)
+  routes.set('/' + HISTORY_PATH, body => history.list(body))
   let server = null
   const timers = []
   if (opts.timers !== false) {
@@ -92,6 +96,7 @@ async function attachBlindApi (blindPeer, opts = {}) {
     config,
     routes,
     holds,
+    history,
     peer,
     retention,
     state,
