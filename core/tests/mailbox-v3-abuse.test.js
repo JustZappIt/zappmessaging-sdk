@@ -294,6 +294,10 @@ test('M4: the phones\' Protomux put has a daily byte cap per address (IPv6 per /
   assert.equal(await phonePut(env, '2001:db8:1:3::1'), true)
   // A sliding 24-hour window, estimated from two fixed ones: clear once both have passed.
   env.clock.offset += 2 * DAY
+  assert.equal(env.mailbox.metrics().gauges['v1.putSources'], 4)
+  // The hourly prune drops the hashed addresses the meter no longer needs.
+  env.mailbox.prune()
+  assert.equal(env.mailbox.metrics().gauges['v1.putSources'], 0)
   assert.equal(await phonePut(env, '198.51.100.1'), true, 'after the window')
   assert.equal(env.mailbox.metrics().counters['v1.putDaily'], 2)
 })

@@ -127,7 +127,14 @@ function attachInviteMailbox (blindPeer, opts = {}) {
 
   function snapshot () {
     for (const [name, value] of Object.entries(store.stats())) metrics.set(name, value)
+    metrics.set('v1.putSources', putBytes.size)
     return metrics.snapshot()
+  }
+
+  /** Hashed addresses go once they hold nothing: the store's, and the put meter's after its window. */
+  function prune () {
+    store.prune()
+    for (const key of [...putBytes.entries.keys()]) if (putBytes.get(key) === 0) putBytes.delete(key)
   }
 
   /** One aggregate line: counts and gauges, never a key, address or body. */
@@ -155,9 +162,10 @@ function attachInviteMailbox (blindPeer, opts = {}) {
     const daily = setInterval(() => sweep().catch(() => metrics.inc('sweep.errors')), config.sweepIntervalMs)
     const report = setInterval(logMetrics, config.metricsIntervalMs)
     // Depositor bookkeeping (hashed addresses) goes within an hour of its
-    // entry's 30 days, and daily-cap buckets within an hour of their day.
-    const prune = setInterval(() => store.prune(), PRUNE_INTERVAL_MS)
-    for (const t of [daily, report, prune]) {
+    // entry's 30 days, daily-cap buckets within an hour of their day, and
+    // the put meter's within an hour of its window.
+    const pruning = setInterval(prune, PRUNE_INTERVAL_MS)
+    for (const t of [daily, report, pruning]) {
       if (t.unref) t.unref()
       timers.push(t)
     }
@@ -170,6 +178,7 @@ function attachInviteMailbox (blindPeer, opts = {}) {
     metrics: snapshot,
     logMetrics,
     sweep,
+    prune,
     listenHttp (port = config.httpPort, host = config.httpHost) {
       if (httpServer) throw new Error('invite mailbox HTTP server already started')
       httpServer = createMailboxHttp({ config, store, v3, nonces, metrics, now })
