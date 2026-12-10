@@ -76,6 +76,23 @@ test('v2: blocks held at deploy go 30 days after it; the referrer goes with the 
   assert.equal((await referring(bp.blindPeer, m.publicKey)).length, 0)
 })
 
+test('v2: a record that never gets a block becomes a tombstone after 30 days and goes 30 days after its last registration', async t => {
+  const bp = await startRealBlindPeer(t, { api: { v2SweepFrom: Date.now() } })
+  const link = await bp.connect({ keyPair: crypto.keyPair() })
+  const empty = crypto.randomBytes(32)
+  await link.addCore(empty)
+  bp.clock.offset += 20 * DAY
+  await bp.api.sweep()
+  assert.ok(await bp.blindPeer.db.getCoreRecord(empty), 'younger than 30 days: kept')
+  assert.equal(await bp.api.state.get('t', hex(empty)), null)
+  bp.clock.offset += 11 * DAY
+  await bp.api.sweep()
+  assert.ok(await bp.api.state.get('t', hex(empty)), 'a tombstone')
+  await bp.api.sweep()
+  assert.equal(await bp.blindPeer.db.getCoreRecord(empty), null, 'gone: last registered 31 days ago')
+  assert.equal(await bp.api.state.get('t', hex(empty)), null)
+})
+
 test('T-7: a tombstone stops a full re-upload; the new blocks age out on their own; an expired tombstone means a full re-upload', async t => {
   const { bp, dm, alice } = await deployedOver(t, { sweepAfter: 0 })
   bp.clock.offset += 31 * DAY

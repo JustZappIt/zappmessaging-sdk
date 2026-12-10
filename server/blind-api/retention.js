@@ -121,7 +121,10 @@ class Retention {
         return
       }
     }
-    if (!record.length) return
+    // A record that never got a block holds no history, but nothing else
+    // would ever delete it: 30 days after it was made it becomes a tombstone,
+    // which goes 30 days after the last registration.
+    if (!record.length && now - record.updated < this.config.capMs) return
     const arrivals = await this.state.get('a', hex)
     const cps = arrivals && valid(arrivals.cp) ? arrivals.cp : []
     // Blocks no checkpoint covers (they arrived while nothing was counting)
