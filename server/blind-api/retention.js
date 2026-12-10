@@ -132,8 +132,10 @@ class Retention {
     let changed = note(cps, record.length, now, { intervalMs: this.config.checkpointIntervalMs, max: this.config.maxCheckpoints })
     const cutoff = now - this.config.capMs
     const aged = agedLength(cps, cutoff)
-    if (aged >= record.length) {
-      await this.peer.tombstone(hex)
+    // record.length can lag blocks that just arrived (the blind peer writes
+    // records in batches): tombstone() checks the core itself, and the
+    // blocks below `aged` are cleared below instead.
+    if (aged >= record.length && await this.peer.tombstone(hex, { aged })) {
       await this.state.put('t', hex, { lastSeen: this.peer.lastRegistered(hex) || now })
       await this.state.del('a', hex)
       this.metrics.inc('v2Tombstoned')
