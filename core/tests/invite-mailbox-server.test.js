@@ -92,6 +92,8 @@ test('one sender cannot consume a recipient\'s whole quota', () => {
   assert.doesNotThrow(() => mailbox.put(recipient.hex, envelopeFor(identity(), recipient), null))
 })
 
+// M7: the old 10,000-entry global ceiling is a disk budget, charged in 4 KiB
+// blocks per file (one block holds one small invite).
 test('recipient and global ceilings are enforced', () => {
   const mailbox = store({ maxPerRecipient: 1, maxPerSender: 5 })
   const recipient = identity()
@@ -99,7 +101,7 @@ test('recipient and global ceilings are enforced', () => {
   assert.throws(() => mailbox.put(recipient.hex, envelopeFor(identity(), recipient), null),
     /recipient is full/)
 
-  const capped = store({ maxTotal: 1 })
+  const capped = store({ diskBudgetBytes: 4096 })
   const first = identity()
   capped.put(first.hex, envelopeFor(identity(), first), null)
   const second = identity()
@@ -160,7 +162,7 @@ test('each recipient is stored independently', () => {
   mailbox.put(second.hex, envelopeFor(identity(), second), null)
 
   assert.deepStrictEqual(
-    fs.readdirSync(mailbox.directory).sort(),
+    fs.readdirSync(mailbox.directory).filter(name => name.endsWith('.json')).sort(),
     [first.hex + '.json', second.hex + '.json'].sort()
   )
   mailbox.ack(first.hex, mailbox.list(first.hex).entries.map(entry => entry.id))
@@ -239,11 +241,11 @@ test('the public HTTP endpoint is rate limited in aggregate', async () => {
   await mailbox.close()
 })
 
-// _total is only adjusted by a write, so an in-memory-only TTL filter left
+// The disk total is only adjusted by a write, so an in-memory-only TTL filter left
 // expired entries counted against the global ceiling. Once it filled, every
 // deposit for every recipient failed until the process restarted.
 test('expired entries release the global quota', () => {
-  const mailbox = store({ maxTotal: 1 })
+  const mailbox = store({ diskBudgetBytes: 4096 })
   const first = identity()
   mailbox.put(first.hex, envelopeFor(identity(), first), null)
 
@@ -253,7 +255,7 @@ test('expired entries release the global quota', () => {
   fs.writeFileSync(stored, JSON.stringify(entries))
 
   assert.deepStrictEqual(mailbox.list(first.hex).entries, [])
-  assert.strictEqual(mailbox._total, 0, 'the counter follows the prune')
+  assert.strictEqual(mailbox.total, 0, 'the counter follows the prune')
 
   const second = identity()
   assert.doesNotThrow(() => mailbox.put(second.hex, envelopeFor(identity(), second), null),

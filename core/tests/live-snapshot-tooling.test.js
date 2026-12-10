@@ -46,12 +46,17 @@ function put (root, logical, text) {
   fs.writeFileSync(file, text)
 }
 
+// What the live host runs: server/<name> as of the shipped commit. M7
+// rewrote invite-mailbox.js, so its shipped copy is kept as a fixture (CI
+// clones shallowly, so git history isn't there to read it from).
+const SHIPPED = { 'invite-mailbox.js': path.join(__dirname, 'fixtures', 'live-invite-mailbox-58f3cc7.js.txt') }
+
 function vendored (name) {
   return [
     '// GENERATED FILE — DO NOT EDIT.', '//', '// Vendored verbatim from zappMessaging server/' + name,
     '// Source commit: 58f3cc72792d5efe663ebb4fd397f845dfcec2ac (pinned in .zapp-deps)', '//',
     '// Edit the original in zappMessaging, then regenerate:', '//   node scripts/vendor-blind-push-server.js', '',
-    fs.readFileSync(path.join(REPO, 'server', name), 'utf8').trimEnd(), ''
+    fs.readFileSync(SHIPPED[name] || path.join(REPO, 'server', name), 'utf8').trimEnd(), ''
   ].join('\n')
 }
 
