@@ -63,6 +63,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_API_HOST_CAPS` | none | Per-address overrides, `ip=size,…`, for addresses that front many users: the web app's dht-relay (and the connection relay, if relayed connections reach the blind peer from its address). Never Nym exits: web replication arrives through the dht-relay, so an exit here only lifts the cap for UDP tunnelled through a Nym IP-router exit |
 | `BLIND_API_MAX_HELD_CORES` | `250000` | v3 holds at once (503 past it) |
 | `BLIND_API_MAX_RPM` | `1200` | Aggregate API request ceiling |
+| `BLIND_API_HISTORY_RPM` | `10` | Signed history-listing requests per identity per minute |
 | `BLIND_API_SWEEP_INTERVAL_MS` | 1 hour | Retention sweep period |
 
 ## Publishing the mailbox over HTTPS
@@ -118,7 +119,14 @@ reconnecting doesn't upload its whole history again.
 this directory deploys on its own. Edit the originals and run
 `node scripts/sync-server-wire.js`; `npm test` fails if the copies drift.
 A live install that vendors this server must vendor `blind-api/` (wire
-included) next to `blind-peer-relay.js`.
+included) and `mailbox/` next to `blind-peer-relay.js`.
+
+`POST /v3/blind/history` (`blind-api/history.js`) is the signed history
+listing: the identity's own signature under `zapp-history:v1`, at most 5
+minutes old and never replayed, returns the v2 cores that still name that
+identity as referrer and still hold a block, at most 200, a page at a time.
+Nobody can list another identity's cores, and nothing about the request is
+logged.
 
 Unlike the mailbox, these routes are forwarded **without** stripping the
 prefix, and the site block must not log requests:

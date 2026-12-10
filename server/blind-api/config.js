@@ -51,6 +51,15 @@ const DEFAULTS = Object.freeze({
   // v2 registrations that create a record carrying a referrer.
   referrerAddsPerKeyPerHour: 120,
   referrerAddsPerReferrerPerHour: 300,
+  // The signed history listing (M9). A full listing is two pages; W7 may
+  // send each up to three times. The nonce table outlives any flood the
+  // aggregate limit lets through while a nonce is remembered, two 5-minute
+  // windows (1,200 × 10 < 20,000).
+  historyPerIdentityPerMinute: 10,
+  historyMaxCores: 200,
+  historyPageSize: 100,
+  historyScanLimit: 1000,
+  historyMaxNonces: 20000,
   metricsIntervalMs: 60 * 60 * 1000
 })
 
@@ -109,6 +118,7 @@ function fromEnv (env = process.env) {
     hostCaps: hostCaps(env.BLIND_API_HOST_CAPS),
     maxHeldCores: integer(env.BLIND_API_MAX_HELD_CORES, DEFAULTS.maxHeldCores),
     maxRequestsPerMinute: integer(env.BLIND_API_MAX_RPM, DEFAULTS.maxRequestsPerMinute),
+    historyPerIdentityPerMinute: integer(env.BLIND_API_HISTORY_RPM, DEFAULTS.historyPerIdentityPerMinute),
     sweepIntervalMs: integer(env.BLIND_API_SWEEP_INTERVAL_MS, DEFAULTS.sweepIntervalMs)
   }
 }
@@ -121,6 +131,9 @@ function resolve (opts = {}) {
   if (!Array.isArray(out.corsOrigins)) throw new Error('blind api: corsOrigins must be a list')
   if (out.powBits > 32) throw new Error('blind api: powBits above 32')
   if (!(out.capMs > 0)) throw new Error('blind api: capMs must be positive')
+  for (const key of ['historyPerIdentityPerMinute', 'historyMaxCores', 'historyPageSize', 'historyScanLimit', 'historyMaxNonces']) {
+    if (!Number.isSafeInteger(out[key]) || out[key] < 1) throw new Error('blind api: ' + key + ' must be a positive integer')
+  }
   return out
 }
 
