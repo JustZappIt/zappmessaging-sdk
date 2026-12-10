@@ -26,6 +26,7 @@ const { NonceTable } = require('../../server/mailbox/nonces')
 const { DAY } = require('../../server/mailbox/config')
 const { startMailbox, ORIGIN } = require('./helpers/mailbox-server')
 const { sourceAddress } = require('../../server/mailbox/http')
+const phone = require('../lib/invite-mailbox')
 
 const tag = () => b4a.toString(hcrypto.randomBytes(32), 'hex')
 const box = (n = 300) => hcrypto.randomBytes(n)
@@ -218,6 +219,62 @@ test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
   assert.equal(sourceAddress('::1'), '0:0:0:0::/64')
   assert.equal(sourceAddress('fe80::1%en0'), 'fe80:0:0:0::/64')
   assert.equal(sourceAddress('not an address'), 'not an address')
+})
+
+/** A phone's Protomux put, from `host`, as the shipped v1 client sends it. */
+function phonePut (env, host, invite = { type: 'direct_invite' }) {
+  const sender = hcrypto.keyPair()
+  const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  const dht = env.network.dht(sender, { host })
+  return phone.throughDht(dht, sender, env.keyPair.publicKey, null, req => phone.putInvite(req, sender, to, invite))
+}
+
+/** The server's refusal, as the phone's RPC client reports it. */
+const refused = pattern => err => pattern.test(String(err.cause && err.cause.message))
+
+function envelopeBytes (invite = { type: 'direct_invite' }) {
+  const kp = hcrypto.keyPair()
+  return Buffer.byteLength(phone.encryptInvite(invite, kp, b4a.toString(hcrypto.keyPair().publicKey, 'hex')))
+}
+
+test('M4: honest phones fit the Protomux put limits: one address sends 30 full-size group invites in a day', async t => {
+  const env = await startMailbox(t)
+  const invite = { type: 'group_invite', padding: 'x'.repeat(phone.MAX_ENVELOPE_BYTES / 2 - 300) }
+  assert.ok(envelopeBytes(invite) > 15 * 1024, 'close to the 16 KB cap')
+  for (let i = 0; i < 30; i++) assert.equal(await phonePut(env, '198.51.100.20', invite), true)
+  assert.equal(env.mailbox.metrics().counters['v1.stored'], 30)
+})
+
+test('M4: the phones\' Protomux put has a daily byte cap per address (IPv6 per /64); others are unaffected and it refills', async t => {
+  const n = envelopeBytes()
+  const env = await startMailbox(t, { config: { protomuxDailyBytesPerSource: 3 * n + 10 } })
+  for (let i = 0; i < 3; i++) await phonePut(env, '198.51.100.1')
+  await assert.rejects(phonePut(env, '198.51.100.1'), refused(/daily bytes/))
+  assert.equal(await phonePut(env, '198.51.100.2'), true, 'another address')
+  for (const host of ['2001:db8:1:2::1', '2001:db8:1:2::2', '2001:db8:1:2:ffff::3']) await phonePut(env, host)
+  await assert.rejects(phonePut(env, '2001:db8:1:2::4'), refused(/daily bytes/), 'one /64 is one source')
+  assert.equal(await phonePut(env, '2001:db8:1:3::1'), true)
+  // A sliding 24-hour window, estimated from two fixed ones: clear once both have passed.
+  env.clock.offset += 2 * DAY
+  assert.equal(await phonePut(env, '198.51.100.1'), true, 'after the window')
+  assert.equal(env.mailbox.metrics().counters['v1.putDaily'], 2)
+})
+
+test('M4: an aggregate ceiling over Protomux puts, which one address\'s flood can\'t spend past its own byte cap', async t => {
+  const n = envelopeBytes()
+  const env = await startMailbox(t, { config: { protomuxPutsPerMinute: 5, protomuxDailyBytesPerSource: 3 * n + 10 } })
+  for (let i = 0; i < 3; i++) await phonePut(env, '203.0.113.1')
+  // The flooder keeps going; each attempt is refused before the ceiling.
+  for (let i = 0; i < 10; i++) await assert.rejects(phonePut(env, '203.0.113.1'), refused(/daily bytes/))
+  assert.equal(await phonePut(env, '203.0.113.2'), true)
+  assert.equal(await phonePut(env, '203.0.113.3'), true)
+  await assert.rejects(phonePut(env, '203.0.113.4'), refused(/rate limited/))
+  env.clock.offset += 60 * 1000
+  assert.equal(await phonePut(env, '203.0.113.4'), true, 'the ceiling is per minute')
+  const counters = env.mailbox.metrics().counters
+  assert.equal(counters['v1.putLimited'], 1)
+  assert.equal(counters['v1.putDaily'], 10)
+  assert.equal(counters['v1.stored'], 6)
 })
 
 test('M7 the web routes have their own aggregate limit, so a web flood can\'t 429 the phones', async t => {

@@ -25,7 +25,7 @@ const c = require('compact-encoding')
 const crypto = require('crypto')
 const ProtomuxRPC = require('protomux-rpc')
 const sodium = require('sodium-universal')
-const { DEFAULTS, resolve } = require('./mailbox/config')
+const { DEFAULTS, DAY, resolve } = require('./mailbox/config')
 const { MailboxStore, MAX_LIST_BYTES } = require('./mailbox/store')
 const { NonceTable } = require('./mailbox/nonces')
 const v1 = require('./mailbox/v1')
@@ -59,7 +59,9 @@ function attachInviteMailbox (blindPeer, opts = {}) {
   // it Hypercore), and the v2 tests that use MailboxStore alone run where
   // Hypercore's Bare-only dependencies can't load.
   const { MailboxV3, AUTH_MAX_AGE_MS: V3_AUTH_MAX_AGE_MS } = require('./mailbox/v3')
-  const { createMailboxHttp } = require('./mailbox/http')
+  const { createMailboxHttp, sourceAddress } = require('./mailbox/http')
+  const { aggregateLimiter } = require('./blind-api/http')
+  const { ByteMeter } = require('./blind-api/limits')
   const config = resolve(opts)
   const now = opts.now || (() => Date.now())
   const store = opts.store || new MailboxStore({ ...opts, now })
@@ -72,6 +74,10 @@ function attachInviteMailbox (blindPeer, opts = {}) {
   const nonces = new NonceTable({ maxAgeMs, max: nonceTableSize(config, maxAgeMs), now })
   const v3 = new MailboxV3({ store, config, nonces, metrics, now })
   const salt = crypto.randomBytes(32)
+  // M4: Protomux puts are charged per source first, so one host's flood
+  // spends its own allowance before it can touch the shared ceiling.
+  const putBytes = new ByteMeter({ windowMs: DAY, maxKeys: 50000, now })
+  const allowPut = aggregateLimiter(config.protomuxPutsPerMinute, now)
   const rpcs = new Set()
   const timers = []
   let httpServer = null
@@ -82,7 +88,7 @@ function attachInviteMailbox (blindPeer, opts = {}) {
     if (!remote || remote.byteLength !== sodium.crypto_sign_PUBLICKEYBYTES) return
     const identity = b4a.toString(remote, 'hex')
     const host = (connection.rawStream && connection.rawStream.remoteHost) || identity
-    const source = crypto.createHmac('sha256', salt).update(host).digest('hex').slice(0, 16)
+    const source = crypto.createHmac('sha256', salt).update(sourceAddress(host)).digest('hex').slice(0, 16)
 
     let rpc
     try {
@@ -98,7 +104,19 @@ function attachInviteMailbox (blindPeer, opts = {}) {
     // The Noise connection already proves who the caller is, so put binds the
     // envelope to it and list/ack need no further authentication.
     respond(rpc, 'put', c.none, (request) => {
-      store.put(v1.readRecipient(request), v1.readEnvelope(request), identity, source)
+      const recipient = v1.readRecipient(request)
+      const envelope = v1.readEnvelope(request)
+      // Every attempt is charged, refused ones too: hammering spends only
+      // the hammering source's own allowance.
+      if (putBytes.add(source, Buffer.byteLength(envelope)) > config.protomuxDailyBytesPerSource) {
+        metrics.inc('v1.putDaily')
+        throw new Error('invite mailbox daily bytes exceeded')
+      }
+      if (!allowPut()) {
+        metrics.inc('v1.putLimited')
+        throw new Error('invite mailbox rate limited')
+      }
+      store.put(recipient, envelope, identity, source)
       metrics.inc('v1.stored')
     })
     respond(rpc, 'list', c.string, () => JSON.stringify(store.list(identity)))

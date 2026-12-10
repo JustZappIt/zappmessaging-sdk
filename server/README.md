@@ -43,6 +43,8 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `INVITE_MAILBOX_HTTP_PORT` | `49739` | Mailbox HTTP listener |
 | `INVITE_MAILBOX_HTTP_HOST` | `127.0.0.1` | Keep on loopback; terminate TLS in front |
 | `INVITE_MAILBOX_MAX_RPM` | `600` | Aggregate HTTP request ceiling for the phones' v1 routes |
+| `INVITE_MAILBOX_PROTOMUX_DAILY_BYTES` | `16mb` | Envelope bytes one address (IPv6: one /64) may send to the phones' Protomux `put` per day, refused attempts included; checked before the ceiling below. Generous because phones behind carrier NAT share an address |
+| `INVITE_MAILBOX_PROTOMUX_PUT_RPM` | `600` | Aggregate ceiling over the phones' Protomux `put` |
 | `INVITE_MAILBOX_V3_MAX_RPM` | `12000` | Overload guard over the web's v3 routes, before any check. Not a fairness limit: every web user shares the Nym exits, so a ceiling near honest load lets one client 429 them all. The nonce table grows with it |
 | `INVITE_MAILBOX_V3_DEPOSITS_RPM` | `600` | v3 deposits of new boxes, charged after the proof of work (a box sent again is answered as a retry and not charged); signed reads keep their per-identity limit only |
 | `INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT` | `262144` | Byte budget per v1 (phone) mailbox |
