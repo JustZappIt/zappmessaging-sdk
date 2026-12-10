@@ -5,7 +5,7 @@
  * and the blind peer) over an injected `request`, which in zapp-web is W7's
  * route-classed transport.request (src/chat/transport/requests.ts):
  *
- *   request({ cls, path, method, headers, body }) → Promise<{ status, headers, body }>
+ *   request({ cls, path, method, headers, body }, { signal }) → Promise<{ status, headers, body }>
  *
  * Every call names its route class, and W7 alone decides how each class may
  * travel (over Nym; direct after the session Yes where allowed; or it waits).
@@ -22,6 +22,9 @@
  * A non-2xx answer rejects with err.status set, which is how the core tells
  * a refusal (4xx: don't retry) from a failure (BlindPeerClient.refused).
  * W7 retries transport failures itself; every call here is safe to repeat.
+ * `signal` (an AbortSignal) ends calls still queued: W7 holds a call that
+ * waits for the private route indefinitely, and the messenger's close must
+ * not wait on it.
  */
 
 const b4a = require('b4a')
@@ -54,8 +57,10 @@ function parseBody (body) {
 /**
  * `(cls, path, body) → Promise<Object>`: one JSON POST of `body` to `path`
  * on the host that serves `cls`.
+ * @param {Function} request
+ * @param {{ signal?: AbortSignal }} [opts]
  */
-function jsonCall (request) {
+function jsonCall (request, { signal } = {}) {
   if (typeof request !== 'function') throw new TypeError('http seam: request() is required')
   return async function call (cls, path, body) {
     if (!CLASSES.includes(cls)) throw new Error('http seam: unknown route class ' + cls)
@@ -65,7 +70,7 @@ function jsonCall (request) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body)
-    })
+    }, signal ? { signal } : undefined)
     if (!res || !Number.isInteger(res.status)) throw new Error('http seam: no response')
     if (res.status < 200 || res.status >= 300) {
       let message = 'HTTP ' + res.status
@@ -87,8 +92,8 @@ function jsonCall (request) {
  * `post(route, body)` for the core's mailbox and blind-peer clients. Each
  * route goes to `/<route>` under its fixed class.
  */
-function corePost (request) {
-  const call = jsonCall(request)
+function corePost (request, opts) {
+  const call = jsonCall(request, opts)
   return function post (route, body) {
     const cls = ROUTE_CLASSES[route]
     if (!cls) return Promise.reject(new Error('http seam: no route class for ' + route))

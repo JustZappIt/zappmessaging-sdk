@@ -64,7 +64,11 @@ function createWebMessenger (opts = {}) {
   requireRandom()
 
   const name = storage.name || DEFAULT_DB
-  const post = corePost(http.request)
+  // Ends HTTP calls still queued at close: W7 holds a call that waits for
+  // the private route until Nym is back or the person says Yes, and the
+  // messenger's close waits for delivery's pending hold.
+  const calls = new AbortController()
+  const post = corePost(http.request, { signal: calls.signal })
   const base = { key: storage.key, indexedDB: storage.indexedDB, locks: storage.locks, onerror: storage.onerror }
 
   const web = {
@@ -128,6 +132,7 @@ function createWebMessenger (opts = {}) {
     },
 
     async close () {
+      calls.abort()
       if (this._opening) await this._opening.catch(() => {})
       if (this.messenger) await this.messenger.close()
       if (this.store) await this.store.close()

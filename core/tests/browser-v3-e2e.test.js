@@ -332,3 +332,32 @@ test('the browser entry exports the seams and the v3 module', () => {
   assert.equal(browser.v3.Messenger, v3.Messenger)
   assert.equal(typeof browser.v3.OnlineSet, 'function')
 })
+
+test('close() ends HTTP calls still waiting for their route (Nym down, no answer yet), so it never hangs', async () => {
+  // W7 holds a hold or ack that may not go direct until Nym is back; this one never answers.
+  const holds = []
+  async function request ({ cls, body }, { signal } = {}) {
+    if (cls !== 'hold') return { status: 200, headers: [], body: new Uint8Array(b4a.from('{}')) }
+    holds.push(JSON.parse(body))
+    return new Promise((resolve, reject) => {
+      if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  }
+  const web = createWebMessenger({
+    identity: hcrypto.keyPair(),
+    storage: { key: hcrypto.randomBytes(32), indexedDB: new IDBFactory(), locks: null },
+    relay: { links: () => { throw new Error('no relay in this test') } },
+    http: { request },
+    blindPeer: { publicKey: hcrypto.randomBytes(32) },
+    options: FAST
+  })
+  const m = await web.open()
+  const conv = await m.startDirect(b4a.toString(hcrypto.keyPair().publicKey, 'hex'))
+  await new Promise(resolve => setTimeout(resolve, FAST.delivery.resumeDelayMs + 200))
+  await m.send(conv, { text: 'to someone offline' })
+  await until(() => holds.length > 0, { what: 'the hold, queued' })
+  let timer
+  const hung = new Promise(resolve => { timer = setTimeout(() => resolve('hung'), 5000) })
+  assert.equal(await Promise.race([web.close().then(() => 'closed'), hung]), 'closed')
+  clearTimeout(timer)
+})
