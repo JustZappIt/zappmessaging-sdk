@@ -1,6 +1,6 @@
 # Zapp push sender (P1)
 
-The Web Push sender for the web app (v4 plan, section e). It runs on the owner's Orange Pi, reachable only through a WireGuard tunnel from the relay box. It has no dependencies beyond Node 20 or newer.
+The Web Push sender for the web app (v4 plan, section e). It runs on the owner's Orange Pi, reachable only through a WireGuard tunnel from the relay box. It has no dependencies beyond Node 22 or newer.
 
 What it does:
 - A device registers its browser `PushSubscription`. It gets back an id, a management secret and a token key.
@@ -71,7 +71,7 @@ browser ──mixFetch/HTTPS──▶ relay box :443 ──(SNI passthrough, sti
 
 ### ARM64 notes
 
-- **Node:** install Node 20 or 22 LTS for arm64, either the official `linux-arm64` tarball or NodeSource. Debian bookworm's own `nodejs` is 18, which is too old. There is nothing native to compile: the server uses only Node's built-in modules (P-256 ECDSA comes from Node's OpenSSL).
+- **Node:** install Node 24 (or 22) LTS for arm64, either the official `linux-arm64` tarball or NodeSource. Debian bookworm's own `nodejs` is 18, and Node 20 reached end of life in April 2026: both are too old for an internet-facing service. There is nothing native to compile: the server uses only Node's built-in modules (P-256 ECDSA comes from Node's OpenSSL).
 - **Clock:** keep it in sync (`systemd-timesyncd` or chrony). VAPID JWT expiry and token expiry depend on it.
 - **Storage:** the data file is small, and writes are debounced to one every 2 s at most. If the board has eMMC or an SSD, put `/var/lib` on it rather than the SD card.
 - **Disk encryption:** use full-disk encryption (LUKS), as plan (i) says. A seized Pi then reveals nothing at rest. Running, it holds the VAPID key, the token keys and pseudonymous endpoints, but no messages, identities or IPs.

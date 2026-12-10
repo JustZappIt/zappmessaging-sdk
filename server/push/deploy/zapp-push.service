@@ -1,5 +1,5 @@
 # /etc/systemd/system/zapp-push.service: the Zapp Web Push sender on the Orange Pi.
-# Install steps: server/push/README.md. It needs Node 20 or newer (arm64) at /usr/bin/node.
+# Install steps: server/push/README.md. It needs Node 22 or newer (arm64) at /usr/bin/node.
 
 [Unit]
 Description=Zapp Web Push sender
