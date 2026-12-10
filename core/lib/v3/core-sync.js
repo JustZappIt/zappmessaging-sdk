@@ -64,6 +64,7 @@ class CoreSync {
    * sure the state carries its signed binding as our current core.
    */
   async ensureWriter (state) {
+    if (state.deleted) throw new Error('v3: conversation deleted')
     const index = state.rotation.index
     const core = this.store.get({
       name: this.writerName(state, index),
@@ -88,7 +89,7 @@ class CoreSync {
    * key), e.g. to finish uploading it after a restart. Null if it's gone.
    */
   async openWriter (state, index, epoch) {
-    if (this.closed) return null
+    if (this.closed || state.deleted) return null
     const encryptionKey = this.encryptionKey(state, epoch)
     if (!encryptionKey) return null
     const core = this.store.get({ name: this.writerName(state, index), encryption: { key: encryptionKey }, valueEncoding: 'json' })
@@ -116,7 +117,7 @@ class CoreSync {
   }
 
   async openRemote (state, identity, keyHex) {
-    if (this.closed) return null
+    if (this.closed || state.deleted) return null
     const existing = this.cores.get(keyHex)
     if (existing) return existing
     const epoch = state.coreEpoch(keyHex)
@@ -227,7 +228,7 @@ class CoreSync {
       } while (entry.again && !this.closed)
     } finally {
       entry.draining = false
-      if (entry.cursor !== start && !this.closed) await this._saveCursor(entry)
+      if (entry.cursor !== start && !this.closed && !entry.state.deleted) await this._saveCursor(entry)
     }
   }
 
@@ -262,6 +263,23 @@ class CoreSync {
       this.cores.delete(key)
       await entry.core.close().catch(() => {})
     }
+  }
+
+  /**
+   * A deleted conversation: close every core of it we track, ours included,
+   * and drop the read cursors of `keys` (every core it ever knew). Returns
+   * the discovery keys of the cores that were open.
+   */
+  async forget (state, keys) {
+    const closed = []
+    for (const [key, entry] of [...this.cores]) {
+      if (entry.state.id !== state.id) continue
+      this.cores.delete(key)
+      closed.push(entry.core.discoveryKey)
+      await entry.core.close().catch(() => {})
+    }
+    for (const key of keys) await this.kv.del(CURSOR_PREFIX + key)
+    return closed
   }
 
   async close () {

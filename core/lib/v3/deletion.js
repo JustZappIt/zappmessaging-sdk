@@ -1,0 +1,252 @@
+'use strict'
+
+/**
+ * Deleting a conversation, and keeping it deleted (plan n, "SDK gap"; W11's
+ * delete action and W8's retention pass call it).
+ *
+ * messenger.deleteConversation(id):
+ *  1. A tombstone `v3/deleted/<id>` is written first, and the id is listed in
+ *     `v3/deleting` until every step below is done. A restart in the middle
+ *     runs the rest again at ready(); every step is idempotent.
+ *  2. The conversation leaves memory at once: it goes offline, its session
+ *     closes, and anything still running with its state (a send, a hold on
+ *     its way, a catch-up, a re-key, a core being read) finds
+ *     `state.deleted` and writes nothing back.
+ *  3. Its delivery stops: records dropped, its blind-peer link closed, and a
+ *     release (a hold with no tokens: the blind peer purges the core) sent
+ *     for each hold the blind peer may have. Pings still waiting are
+ *     cancelled, queued acks dropped, the push tokens we gave its members
+ *     revoked, and those they gave us forgotten.
+ *  4. Its cores are closed and purged through the storage seam (M6's
+ *     purgeCore in the browser, core-purge.js on Node and Bare): every core
+ *     the state knows, the cores delivery still tracked, and our earlier
+ *     writer cores found by name.
+ *  5. Its state, its index entry and its read cursors are deleted.
+ *
+ * Local only, groups included. v3 has no "leave": membership records count
+ * only from the owner's own cores (the rule that stops squatting), so a
+ * member can't take itself off the roster, and adding a leave request is a
+ * protocol change for W13. Until then the others keep us on their roster:
+ * their writers keep our token in their holds, which the blind peer drops at
+ * the 30-day cap, and the tokens we gave them are revoked, so they can't wake
+ * us. An owner that deletes its group leaves the others with a group nobody
+ * can add to or remove from.
+ *
+ * The tombstone stays. A later invite to the same conversation (the contact
+ * starting the DM again, the owner inviting us back) is not opened: it is
+ * kept as pending (`v3/pending/<id>`, before the mailbox entry is acked) and
+ * announced with 'invite-pending'. It opens only when the user accepts it
+ * (acceptPending) or starts the DM again (startDirect); either clears the
+ * tombstone. Re-keys and joins for a deleted group are acknowledged away,
+ * and peer traffic can't reach it: it has no session and no open core.
+ */
+
+const b4a = require('b4a')
+const hcrypto = require('hypercore-crypto')
+const { ConversationState } = require('./conversation-state')
+const { storedDiscoveryKey } = require('./core-purge')
+const kdf = require('./kdf')
+const { TYPES: INVITE } = require('./invites')
+
+const DELETED_PREFIX = 'v3/deleted/'
+const DELETING_KEY = 'v3/deleting'
+const PENDING_PREFIX = 'v3/pending/'
+const PENDING_KEY = 'v3/pending'
+const ID = /^(dm|g3)_[0-9a-f]{32}$/ // kdf.directConversationId, kdf.groupConversationId
+
+class Deletion {
+  /**
+   * @param {Object} m the Messenger
+   * @param {Object} o
+   * @param {(discoveryKey: Buffer) => Promise<boolean>} o.purgeCore deletes one closed core's storage
+   * @param {() => Promise<void>} [o.compact] makes deleted records leave storage now (IndexedDB)
+   * @param {{index: string, state: string}} o.keys the messenger's conversation index key and state prefix
+   */
+  constructor (m, { purgeCore, compact = null, keys }) {
+    this.m = m
+    this.kv = m.kv
+    this.keys = keys
+    this.purgeCore = purgeCore
+    this.compact = compact
+    this.gone = new Set() // deleted while running: in-flight work checks this
+    this._serials = new Map()
+  }
+
+  /** Ids whose delete was interrupted: ready() skips them and finishes them. */
+  async interrupted () {
+    return (await this.kv.get(DELETING_KEY)) || []
+  }
+
+  async resume () {
+    for (const id of await this.interrupted()) {
+      this.gone.add(id)
+      await this._serial(id, () => this._finish(id)).catch(err => this.m.emit('warning', err))
+    }
+  }
+
+  async isDeleted (id) {
+    return this.gone.has(id) || !!(await this.kv.get(DELETED_PREFIX + id))
+  }
+
+  delete (conversationId) {
+    const id = String(conversationId || '')
+    if (!ID.test(id)) return Promise.reject(new Error('v3: bad conversation id'))
+    return this._serial(id, async () => {
+      this.gone.add(id)
+      if (!(await this.kv.get(DELETED_PREFIX + id))) await this.kv.put(DELETED_PREFIX + id, { at: this.m.now() })
+      const deleting = await this.interrupted()
+      if (!deleting.includes(id)) await this.kv.put(DELETING_KEY, [...deleting, id])
+      await this._dropPending(id)
+      await this._finish(id)
+    })
+  }
+
+  async _finish (id) {
+    const m = this.m
+    let state = m.states.get(id)
+    if (!state) {
+      const json = await this.kv.get(this.keys.state + id)
+      if (json) state = ConversationState.fromJSON(json)
+    }
+    if (state) await this._erase(state)
+    const ids = (await this.kv.get(this.keys.index)) || []
+    if (ids.includes(id)) await this.kv.put(this.keys.index, ids.filter(x => x !== id))
+    await this.kv.del(this.keys.state + id)
+    await this.kv.put(DELETING_KEY, (await this.interrupted()).filter(x => x !== id))
+    if (this.compact) await this.compact()
+    m.emit('deleted', { conversationId: id })
+  }
+
+  async _erase (state) {
+    const m = this.m
+    const id = state.id
+    state.deleted = true
+    if (m.states.get(id) === state) m.states.delete(id)
+    m.views.delete(id)
+    await m.online.close(id)
+    await m._closeSession(id)
+
+    const keys = new Set(state.allCores().map(c => c.key))
+    for (const rec of m.delivery.records.values()) if (rec.conv === id) keys.add(rec.core)
+    // Releases are signed here, while our cores are still open, and sent after the purge.
+    const release = await this.retire(state)
+    if (m.acks) await m.acks.drop([...keys])
+
+    const purge = new Map()
+    for (const dk of await m.sync.forget(state, [...keys])) purge.set(b4a.toString(dk, 'hex'), dk)
+    for (const key of keys) {
+      const dk = hcrypto.discoveryKey(b4a.from(key, 'hex'))
+      purge.set(b4a.toString(dk, 'hex'), dk)
+    }
+    for (let i = 0; i <= state.rotation.index; i++) {
+      const dk = await storedDiscoveryKey(m.sync.store, m.sync.writerName(state, i))
+      if (dk) purge.set(b4a.toString(dk, 'hex'), dk)
+    }
+    for (const dk of purge.values()) await this.purgeCore(dk)
+    release()
+  }
+
+  /**
+   * Stop a conversation's sending (removed from it, or deleting it): its
+   * delivery records, waiting pings and push book go. Resolves with a
+   * function that sends the blind peer a release for each hold it may have;
+   * best effort, as one that fails is dropped at the 30-day cap.
+   */
+  async retire (state) {
+    if (this.m.pushCancel) this.m.pushCancel(state.id)
+    const releases = await this.m.delivery.forget(state.id)
+    await this.m.push.forget(state.id)
+    this.m._flushPush() // the revocations
+    return () => {
+      for (const body of this.m.blind ? releases : []) {
+        this.m.blind.hold(body).then(
+          () => this.m.emit('hold', { conversationId: state.id, coreKey: body.core, recipients: [], start: body.start }),
+          (err) => this.m.emit('warning', err)
+        )
+      }
+    }
+  }
+
+  // ── Invites to a deleted conversation ─────────────────────────────────────
+
+  /** The conversation a DM or group invite would open, or null. */
+  inviteTarget (sender, invite) {
+    if (invite.t === INVITE.DM) return kdf.directConversationId(this.m.self, sender)
+    if (invite.t !== INVITE.GROUP || sender !== invite.owner) return null
+    const own = kdf.groupConversationId(b4a.from(invite.groupId, 'hex'))
+    return invite.epoch === 0 && invite.conv && invite.conv !== own ? null : invite.conv || own
+  }
+
+
+  /** Keep an invite to a deleted conversation until the user decides. */
+  async hold (id, { sender, payload, kind, name = '' }) {
+    await this.kv.put(PENDING_PREFIX + id, { conversationId: id, kind, from: sender, name, at: this.m.now(), payload })
+    const ids = (await this.kv.get(PENDING_KEY)) || []
+    if (!ids.includes(id)) await this.kv.put(PENDING_KEY, [...ids, id])
+    this.m.emit('invite-pending', { conversationId: id, kind, from: sender, name })
+  }
+
+  async pending () {
+    const out = []
+    for (const id of (await this.kv.get(PENDING_KEY)) || []) {
+      const p = await this.kv.get(PENDING_PREFIX + id)
+      if (p) out.push({ conversationId: p.conversationId, kind: p.kind, from: p.from, name: p.name, at: p.at })
+    }
+    return out
+  }
+
+  /** The user accepts a pending invite: the conversation opens as new. */
+  accept (conversationId) {
+    const id = String(conversationId || '')
+    return this._serial(id, async () => {
+      const p = await this.kv.get(PENDING_PREFIX + id)
+      if (!p) throw new Error('v3: no pending invite for ' + id)
+      await this.revive(id)
+      await this._dropPending(id)
+      await this.m._onInvite({ sender: p.from, payload: p.payload })
+      return id
+    })
+  }
+
+  decline (conversationId) {
+    const id = String(conversationId || '')
+    return this._serial(id, () => this._dropPending(id))
+  }
+
+  /**
+   * The user starts a deleted DM again (startDirect): it is no longer
+   * deleted. Resolves with the invite held for it, if one was, so its core
+   * binding isn't lost.
+   */
+  reopen (id) {
+    return this._serial(id, async () => {
+      const p = await this.kv.get(PENDING_PREFIX + id)
+      await this.revive(id)
+      await this._dropPending(id)
+      return p ? { sender: p.from, payload: p.payload } : null
+    })
+  }
+
+  /** The user starts or accepts the conversation again: it is no longer deleted. */
+  async revive (id) {
+    this.gone.delete(id)
+    await this.kv.del(DELETED_PREFIX + id)
+  }
+
+  async _dropPending (id) {
+    const ids = (await this.kv.get(PENDING_KEY)) || []
+    if (!ids.includes(id)) return false
+    await this.kv.del(PENDING_PREFIX + id)
+    await this.kv.put(PENDING_KEY, ids.filter(x => x !== id))
+    return true
+  }
+
+  _serial (id, fn) {
+    const prev = this._serials.get(id) || Promise.resolve()
+    const next = prev.catch(() => {}).then(fn)
+    this._serials.set(id, next)
+    return next.finally(() => { if (this._serials.get(id) === next) this._serials.delete(id) })
+  }
+}
+
+module.exports = { Deletion, DELETED_PREFIX, DELETING_KEY, PENDING_PREFIX, PENDING_KEY }

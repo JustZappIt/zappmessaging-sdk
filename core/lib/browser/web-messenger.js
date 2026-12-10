@@ -129,6 +129,9 @@ function createWebMessenger (opts = {}) {
         timers: t,
         random,
         acceptInvite,
+        // Deleting a conversation purges its cores and compacts both databases now.
+        purgeCore: (discoveryKey) => retention.purgeCore(this.store, discoveryKey),
+        compact: () => this.kv.db.sweep(),
         options: { ...options, sessions: { activeOnly: true, max: sessions.max || DEFAULT_MAX_ONLINE } }
       })
       report('messenger')({ phase: 'start', done: 0, total: 0 })
@@ -141,6 +144,18 @@ function createWebMessenger (opts = {}) {
     /** Drop blocks [start, end) of a core and their records now (the caller's retention). */
     clearBlocks (core, start, end) {
       return retention.clearBlocks(this.store, core, start, end)
+    },
+
+    /**
+     * Delete one conversation on this device, for good (W11's delete, and
+     * W8's pass for conversations the person was removed from): offline,
+     * sending stopped, cores and records purged, never re-created from
+     * mailbox or peer traffic unless the person starts or accepts it again
+     * (v3/deletion.js). Opens storage if it isn't open yet.
+     */
+    async deleteConversation (conversationId) {
+      const messenger = await this.open()
+      return messenger.deleteConversation(conversationId)
     },
 
     /** Delete one core's storage; every session of it must be closed first. */

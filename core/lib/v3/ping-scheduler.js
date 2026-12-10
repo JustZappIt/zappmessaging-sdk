@@ -89,6 +89,22 @@ class PingScheduler {
     if (!this.entries.size) for (const fn of this._idle.splice(0)) fn()
   }
 
+  /** Drop the pings of one conversation still waiting to go (it was deleted). */
+  cancel (conversationId) {
+    let n = 0
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.conversationId !== conversationId) continue
+      const at = this.ready.indexOf(entry)
+      if (!entry.timer && at === -1) continue // in flight
+      if (entry.timer) this.timers.clearTimeout(entry.timer)
+      if (at !== -1) this.ready.splice(at, 1)
+      this.entries.delete(key)
+      n++
+    }
+    if (!this.entries.size) for (const fn of this._idle.splice(0)) fn()
+    return n
+  }
+
   /** Resolves once nothing waits or is in flight. */
   idle () {
     if (!this.entries.size) return Promise.resolve()

@@ -113,7 +113,7 @@ class CatchUp {
 
   /** Queue an ack of one member core with our token for it. */
   async _ack (entry) {
-    if (!this.acks || !entry.core.contiguousLength) return false
+    if (!this.acks || entry.state.deleted || !entry.core.contiguousLength) return false
     const token = ackToken(this.m.identity, entry.writer, b4a.from(entry.key, 'hex'))
     return this.acks.enqueue(entry.key, entry.core.contiguousLength, token)
   }

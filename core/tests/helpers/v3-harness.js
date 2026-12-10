@@ -88,6 +88,7 @@ async function createHarness ({ size = 3, blindPeer = false } = {}) {
       timers,
       hooks: opts.hooks,
       push: opts.push,
+      purgeCore: opts.purgeCore,
       blindPeer: opts.blindPeer === undefined ? (blind ? blind.transport() : null) : opts.blindPeer,
       options: opts.options || FAST
     })

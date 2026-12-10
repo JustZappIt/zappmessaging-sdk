@@ -9,7 +9,9 @@
  * rocksdb-native, device-file, udx-native, fs, path).
  *
  * Exports:
- * - createWebMessenger: the v3 Messenger on the browser seams (web-messenger.js)
+ * - createWebMessenger: the v3 Messenger on the browser seams (web-messenger.js),
+ *   with deleteConversation (also on web.messenger, with pendingInvites,
+ *   acceptPending and declinePending for invites to deleted conversations)
  * - the seams one by one, for W8 to compose or test with:
  *   relaySwarmFactory / RelaySwarm   DHT/swarm over the relay
  *   RelayLinks                       a reconnecting relay link source (W7's RelayConnection has the same shape)
