@@ -25,6 +25,11 @@
  * - Each message pings the recipients not caught up who gave us a push
  *   capability, pending ones too: above 50, a random 50 drawn afresh for
  *   each message, across its append and its 30 s check (plan e, D7).
+ * - A member is pinged at most once per conversation every 2 minutes (owner
+ *   decision on the SR, so the push server's daily cap only bounds abuse).
+ *   A ping inside the cooldown is dropped, not queued, and doesn't count
+ *   toward a message's 50: the first message after the cooldown pings again.
+ *   In memory only: a reopened tab may ping once more.
  * - A pending recipient leaves the hold once its own claim shows it holds what
  *   it needs, or when it is removed; a hold with no tokens left releases the
  *   core and the blind peer purges it. Acks (catch-up.js) clear it from the
@@ -50,6 +55,7 @@ const RESUME_DELAY_MS = 20 * 1000
 const TICK_MS = 5 * 1000
 const LINK_LINGER_MS = 30 * 1000
 const MAX_PINGS = 50
+const PING_COOLDOWN_MS = 2 * 60 * 1000
 const MAX_HOLD_FAILURES = 10
 const MAX_HOLD_RETRY_MS = 5 * 60 * 1000
 
@@ -72,6 +78,8 @@ class Delivery {
     this.tickMs = options.tickMs ?? TICK_MS
     this.linkLingerMs = options.linkLingerMs ?? LINK_LINGER_MS
     this.random = options.random ?? (n => sodium.randombytes_uniform(n))
+    this.pingCooldownMs = options.pingCooldownMs ?? PING_COOLDOWN_MS
+    this._lastPing = new Map() // conversation id + '/' + member -> when we last pinged it
     this.records = new Map() // core hex -> record
     this.links = new Map() // conversation id -> { link, cores: Set, idleSince }
     this._busy = new Map() // core hex -> promise chain
@@ -186,6 +194,7 @@ class Delivery {
       await this.kv.del(RECORD_PREFIX + core)
       await this.kv.put(INDEX_KEY, [...this.records.keys()])
     }
+    for (const key of [...this._lastPing.keys()]) if (key.startsWith(conversationId + '/')) this._lastPing.delete(key)
     const slot = this.links.get(conversationId)
     if (slot) {
       this.links.delete(conversationId)
@@ -365,7 +374,8 @@ class Delivery {
 
   /**
    * Plan e, D7: at most 50 per message, a fresh random draw for each, among
-   * the members not already pinged for it. `check.pinged` keeps them.
+   * the members not already pinged for it (`check.pinged` keeps them) and
+   * not pinged in this conversation within the cooldown.
    */
   async _ping (state, members, check = { pinged: [] }) {
     if (typeof this.m.pushPing !== 'function') return
@@ -373,7 +383,9 @@ class Delivery {
     // share this list. A check from resume() or an older record has none.
     if (!check.pinged) check.pinged = []
     const tokens = await this.m.push.tokens(state.id)
-    const targets = members.filter(r => tokens[r] && !check.pinged.includes(r))
+    const now = this.now()
+    const cooling = (r) => now - (this._lastPing.get(state.id + '/' + r) ?? -Infinity) < this.pingCooldownMs
+    const targets = members.filter(r => tokens[r] && !check.pinged.includes(r) && !cooling(r))
     for (let i = targets.length - 1; i > 0; i--) {
       const j = this.random(i + 1)
       ;[targets[i], targets[j]] = [targets[j], targets[i]]
@@ -382,6 +394,10 @@ class Delivery {
     // message can't both spend the same budget.
     const chosen = targets.slice(0, Math.max(0, MAX_PINGS - check.pinged.length))
     check.pinged.push(...chosen)
+    for (const member of chosen) this._lastPing.set(state.id + '/' + member, now)
+    if (this._lastPing.size > 4096) {
+      for (const [key, at] of this._lastPing) if (now - at >= this.pingCooldownMs) this._lastPing.delete(key)
+    }
     for (const member of chosen) {
       await this.m.pushPing({ conversationId: state.id, member, token: tokens[member] })
     }
@@ -508,4 +524,4 @@ class Delivery {
   }
 }
 
-module.exports = { Delivery, CHECK_MS, RESUME_DELAY_MS, MAX_PINGS }
+module.exports = { Delivery, CHECK_MS, RESUME_DELAY_MS, MAX_PINGS, PING_COOLDOWN_MS }
