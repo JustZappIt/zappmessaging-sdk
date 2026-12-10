@@ -33,9 +33,10 @@
  * The server half is M7 (server/invite-mailbox.js). Proof of work plugs in
  * through `stamp(box, to)` (pow.js stampDeposit binds both, so one stamp buys
  * one deposit to one mailbox); the transport (mixFetch in the browser,
- * plan d) through `post`. A deposit is idempotent: the server files it under
- * BLAKE2b(to ‖ box), so a transport retry of the same body (W7 sends up to
- * three times) stores it once and answers with the same id.
+ * plan d) through `post`. A deposit is idempotent: the server names the
+ * entry by a hash of the tag and the box, so a transport retry of the same
+ * body (W7 sends up to three times) stores it once and answers with the same
+ * id, even after the recipient acked it.
  */
 
 const sodium = require('sodium-universal')
