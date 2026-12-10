@@ -137,3 +137,32 @@ test('logs and metrics are aggregate only: no address, key, token or body', asyn
     assert.ok(!text.includes(secret), 'leaked ' + secret.slice(0, 12))
   }
 })
+
+test('SR: a flood of junk can\'t 429 known writers and recipients; new cores share a bucket charged after proof of work', async t => {
+  const bp = await startRealBlindPeer(t, { api: { newCoresPerMinute: 4 } })
+  const w = await writerCore(t, 1)
+  const a = crypto.randomBytes(32)
+  await bp.post('v3/blind/hold', await signed(bp, w.core, { tokens: [a] }))
+  // One client, 1,300 junk requests in a few seconds: more than the old
+  // ceiling of 1,200 a minute over every request.
+  for (let i = 0; i < 26; i++) {
+    await Promise.all(Array.from({ length: 50 }, () => call(bp, 'v3/blind/hold', { body: '{}' })))
+  }
+  // The writer's renewal and the recipient's ack still go through.
+  assert.equal((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, w.core, { tokens: [a] })) })).status, 200)
+  assert.equal((await call(bp, 'v3/blind/ack', { body: JSON.stringify(ackOf(w.core, 1, a)) })).status, 200)
+  // Unstamped or unsigned holds for new cores don't spend the new-core bucket...
+  for (let i = 0; i < 5; i++) {
+    const junk = await writerCore(t, 1)
+    assert.equal((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, junk.core, { tokens: [a], pow: false })) })).status, 403)
+  }
+  // ...stamped ones do (the first hold above took one), and past it they
+  // wait, while known cores don't.
+  const statuses = []
+  for (let i = 0; i < 4; i++) {
+    const fresh = await writerCore(t, 1)
+    statuses.push((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, fresh.core, { tokens: [a] })) })).status)
+  }
+  assert.deepEqual(statuses, [200, 200, 200, 429])
+  assert.equal((await call(bp, 'v3/blind/hold', { body: JSON.stringify(await signed(bp, w.core, { tokens: [a], seq: bp.clock.now() + 1 })) })).status, 200)
+})
