@@ -2,7 +2,9 @@
 
 /**
  * The client of the push sender (P1, plan e). It gives the Messenger its
- * `push` seams and gives W15 registration:
+ * `push` seams and gives W15 registration. In the browser,
+ * createWebMessenger({ push: { enabled: true } }) builds it on M5's HTTP
+ * seam and exposes it as `web.push`; by hand:
  *
  *   const push = new PushClient({ call, kv })
  *   await push.ready()
