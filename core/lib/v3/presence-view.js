@@ -77,7 +77,9 @@ class PresenceView {
 
   /**
    * Take claims a neighbour sent. Keeps only valid, fresh, newer claims of
-   * current members. Returns how many were accepted.
+   * current members. Returns how many were accepted, or -1 at the first claim
+   * whose signature fails (SR L2): honest peers forward only claims they
+   * verified, so the sender is lying, and the session drops it.
    */
   ingest (claims, fromPeer) {
     const now = this.now()
@@ -93,7 +95,7 @@ class PresenceView {
       // The same claim over a shorter path replaces a copy whose unsigned hop
       // count a neighbour inflated to stop us forwarding it.
       if (existing && (existing.claim.ts > c.ts || (existing.claim.ts === c.ts && existing.claim.hops <= hops))) continue
-      if (!verifyClaim(c, this.state.ctx)) continue
+      if (!verifyClaim(c, this.state.ctx)) return -1
       this._claims.set(id, {
         claim: { identity: c.identity, ts: c.ts, rosterHash: c.rosterHash, lengths: c.lengths.slice(), neighbours: c.neighbours, sig: c.sig, hops },
         receivedAt: now,

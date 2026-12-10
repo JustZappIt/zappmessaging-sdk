@@ -72,7 +72,7 @@ class CatchUp {
     const cores = state.allCores()
       .filter(c => c.identity !== this.m.self)
       .map(c => this.m.sync.entry(c.key))
-      .filter(e => e && !e.writable)
+      .filter(e => e && !e.writable && !e.overBudget)
     const result = { conversationId: state.id, served: [] }
     if (!cores.length || this.closed) return result
     const link = await this.client.connect(hcrypto.keyPair())

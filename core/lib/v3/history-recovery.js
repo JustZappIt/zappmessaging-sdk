@@ -41,6 +41,10 @@
  * (history-match.js). Reads use `wait: false` once the download settles, so
  * a block the blind peer no longer has can't hang the run (re-audit N5).
  *
+ * What one contact's cores can make a run fetch is capped at the same byte
+ * budget as a v3 member's (core-sync.js, SR L4): only the newest blocks that
+ * fit are downloaded, found from the tree before any block is requested.
+ *
  * Records stream out through `onRecords(contact, records, { origin, core })`
  * a core at a time; nothing accumulates here. W16 imports them into the DM
  * conversation (kdf.directConversationId(self, contact)), deduplicating by
@@ -55,6 +59,7 @@ const { contactKeys, findOwner, openBlock, toMessage, MAX_RECORD, PADDING } = re
 const { toKey, requireIdentity } = require('./kdf')
 const { deriveGroupKey } = require('../conversation-keys')
 const { deriveGroupChatTopic } = require('../rooms')
+const { MEMBER_BYTE_BUDGET } = require('./core-sync')
 
 const DEFAULTS = Object.freeze({
   probeTimeoutMs: 15000,
@@ -63,6 +68,7 @@ const DEFAULTS = Object.freeze({
   maxCoreMs: 5 * 60 * 1000,
   pollMs: 100,
   maxBlocksPerCore: 50000,
+  maxBytesPerContact: MEMBER_BYTE_BUDGET,
   maxNamedCores: history.MAX_CORES,
   batch: 200
 })
@@ -156,15 +162,16 @@ class HistoryRecovery {
     // One read per core: the first job naming it wins (the listing's).
     const keys = new Set()
     jobs = jobs.filter(j => !keys.has(j.key) && keys.add(j.key))
-    const counts = { cores: jobs.length, skipped: 0, unavailable: 0, unmatched: 0, matched: 0, imported: 0, missing: 0, undecodable: 0, control: 0, rejected: 0 }
+    const counts = { cores: jobs.length, skipped: 0, unavailable: 0, unmatched: 0, matched: 0, imported: 0, missing: 0, undecodable: 0, control: 0, rejected: 0, overBudget: 0 }
     const matched = new Map()
+    const spent = new Map() // contact -> bytes fetched this run
     if (!jobs.length) return { matched, counts, truncated }
 
     const link = this._link = await this.client.connect(hcrypto.keyPair())
     try {
       for (let i = 0; i < jobs.length && !this.closed; i++) {
         const job = jobs[i]
-        const owner = await this._core(job, link, counts, onRecords)
+        const owner = await this._core(job, link, counts, onRecords, spent)
         if (owner && job.origin === 'listing') {
           if (!matched.has(owner)) matched.set(owner, [])
           matched.get(owner).push(job.key)
@@ -179,7 +186,7 @@ class HistoryRecovery {
   }
 
   /** Probe, download and match one core. Returns its owner contact or null. */
-  async _core (job, link, counts, onRecords) {
+  async _core (job, link, counts, onRecords, spent = new Map()) {
     const core = this.store.get({ key: b4a.from(job.key, 'hex') })
     await core.ready()
     // A core this store already holds blocks of (one of ours, or a v3
@@ -223,15 +230,20 @@ class HistoryRecovery {
         return null
       }
       counts.matched++
-      await this._download(core, from, to)
+      const left = this.options.maxBytesPerContact - (spent.get(owner.contact) || 0)
+      const start = await this._budgetStart(core, from, to, left)
+      if (start > from) counts.overBudget++
+      if (start < to) await this._download(core, start, to)
       const sender = job.expect || owner.contact
       let records = []
-      for (let i = from; i < to && !this.closed; i++) {
+      let bytes = 0
+      for (let i = start; i < to && !this.closed; i++) {
         const raw = await this._get(core, i, { wait: false })
         if (!raw) {
           counts.missing++
           continue
         }
+        bytes += raw.byteLength
         const value = openBlock(raw, i, owner.blockKey)
         if (!value) {
           counts.undecodable++
@@ -254,6 +266,7 @@ class HistoryRecovery {
         counts.imported += records.length
         await onRecords(owner.contact, records, meta(job))
       }
+      spent.set(owner.contact, (spent.get(owner.contact) || 0) + bytes)
       return owner.contact
     } finally {
       // Matched or not, the ciphertext needn't stay in the browser.
@@ -275,6 +288,21 @@ class HistoryRecovery {
       return index === to - 1 ? offset + 1 : null
     } catch (_) {
       return null
+    }
+  }
+
+  /**
+   * The first block of [from, to) such that the rest fits in `left` bytes,
+   * from tree nodes only (no block is fetched); `to` if nothing fits.
+   */
+  async _budgetStart (core, from, to, left) {
+    if (left <= 0) return to
+    if (core.byteLength <= left) return from
+    try {
+      const [index, offset] = await core.seek(core.byteLength - left, { timeout: this.options.probeTimeoutMs })
+      return Math.min(to, Math.max(from, offset === 0 ? index : index + 1))
+    } catch (_) {
+      return to
     }
   }
 

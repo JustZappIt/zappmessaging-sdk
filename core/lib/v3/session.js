@@ -215,7 +215,13 @@ class ConversationSession extends EventEmitter {
       return
     }
     if (name === 'claims') {
-      if (this.view.ingest(value, peer.identity) > 0) {
+      const accepted = this.view.ingest(value, peer.identity)
+      if (accepted < 0) {
+        // A forged claim: close the channel rather than pay for more.
+        peer.destroy()
+        return
+      }
+      if (accepted > 0) {
         this.emit('claims', peer)
         this.gossipSoon()
       }
