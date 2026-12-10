@@ -164,5 +164,6 @@ module.exports = {
   openBlock,
   toMessage,
   findOwner,
-  MAX_RECORD
+  MAX_RECORD,
+  PADDING
 }

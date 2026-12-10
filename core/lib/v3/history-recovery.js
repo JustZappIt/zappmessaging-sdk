@@ -29,9 +29,11 @@
  *   (encrypted) blocks can be tried under several keys; each block a run
  *   read is cleared from local storage once matched.
  *
- * Per core: the last block is fetched first, as a probe. If no re-added
- * contact's v2 key opens it, the core is skipped without downloading the
- * rest (v1-only, media, planted, or a contact not re-added yet). Otherwise
+ * Per core: the last block is fetched first, as a probe, unless the tree
+ * says it is bigger than any v2 record (so a planted core costs at most one
+ * record's worth). If no re-added contact's v2 key opens it, the core is
+ * skipped without downloading the rest (v1-only, media, planted, or a
+ * contact not re-added yet). Otherwise
  * the held range downloads, and every block is matched on its own
  * (history-match.js). Reads use `wait: false` once the download settles, so
  * a block the blind peer no longer has can't hang the run (re-audit N5).
@@ -46,7 +48,7 @@
 const b4a = require('b4a')
 const hcrypto = require('hypercore-crypto')
 const history = require('./history')
-const { contactKeys, findOwner, openBlock, toMessage } = require('./history-match')
+const { contactKeys, findOwner, openBlock, toMessage, MAX_RECORD, PADDING } = require('./history-match')
 const { toKey, requireIdentity } = require('./kdf')
 
 const DEFAULTS = Object.freeze({
@@ -190,6 +192,18 @@ class HistoryRecovery {
       }
       const from = Math.max(job.from, to - this.options.maxBlocksPerCore, 0)
       const opts = { compat: !!(core.core && core.core.compat) }
+      // The probe's size comes from the tree first: anyone can plant a core
+      // under our referrer, and a last block bigger than any v2 record is
+      // never fetched.
+      const size = await this._lastBlockSize(core, to)
+      if (size === null) {
+        counts.unavailable++
+        return null
+      }
+      if (size > MAX_RECORD + PADDING) {
+        counts.unmatched++
+        return null
+      }
       const probe = await this._get(core, to - 1, { timeout: this.options.probeTimeoutMs })
       if (!probe) {
         counts.unavailable++
@@ -244,6 +258,16 @@ class HistoryRecovery {
   async _length (core) {
     await within(core.update({ wait: true }), this.options.updateTimeoutMs).catch(() => {})
     return core.length
+  }
+
+  /** Stored bytes of block `to - 1`, from tree nodes only; null if unknown. */
+  async _lastBlockSize (core, to) {
+    try {
+      const [index, offset] = await core.seek(core.byteLength - 1, { timeout: this.options.probeTimeoutMs })
+      return index === to - 1 ? offset + 1 : null
+    } catch (_) {
+      return null
+    }
   }
 
   async _get (core, index, opts) {

@@ -203,6 +203,33 @@ test('the swap: the contact hands back our own old core; only our own messages i
   assert.deepEqual(b4a.toString(await own.get(0)), 'keep me')
 })
 
+test('a planted core whose last block is bigger than any v2 record is never fetched', async t => {
+  const bp = await startRealBlindPeer(t)
+  const m = crypto.keyPair()
+  const alice = phone(t, bp.network, bp.blindPeer)
+  const stranger = phone(t, bp.network, bp.blindPeer)
+  const aHex = hex(alice.keyPair.publicKey)
+  const dm = await dmCore(t, bp, alice, 'zapp-local-dm', dmKey(alice.keyPair, hex(m.publicKey)), [message(alice.keyPair, 'small')], { referrer: m.publicKey })
+  const big = stranger.store.get({ name: 'planted-big' })
+  await big.append([b4a.from('x'), crypto.randomBytes(2 * 1024 * 1024)])
+  await stranger.register(big, { referrer: m.publicKey })
+  await mirrored(bp.blindPeer, big)
+
+  const { recovery } = web(t, bp, m)
+  const fetched = []
+  const get = recovery._get.bind(recovery)
+  recovery._get = (core, index, opts) => {
+    fetched.push(hex(core.key))
+    return get(core, index, opts)
+  }
+  const { got, fn } = collector()
+  const result = await recovery.recover({ contacts: [aHex], onRecords: fn })
+  assert.deepEqual(got.get(aHex).map(r => r.content), ['small'])
+  assert.equal(result.counts.unmatched, 1)
+  assert.ok(fetched.includes(hex(dm.key)))
+  assert.ok(!fetched.includes(hex(big.key)), 'the oversized block was never requested')
+})
+
 test('a listed core the blind peer no longer serves is skipped within the probe timeout', async t => {
   const bp = await startRealBlindPeer(t)
   const m = crypto.keyPair()
