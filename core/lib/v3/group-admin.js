@@ -380,6 +380,8 @@ class GroupAdmin {
     for (const mem of learned) await m._coreLearned(state, mem.identity)
     await this._sendJoin(state)
     m.emit('rekeyed', { conversationId: state.id, epoch: state.epoch })
+    // Messages held since a removal go out now, under the new secret.
+    m.keyWait.advanced(state).catch(err => m.emit('warning', err))
   }
 
   async _sendJoin (state) {

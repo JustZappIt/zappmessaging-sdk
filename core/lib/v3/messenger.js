@@ -35,6 +35,7 @@ const { CatchUp } = require('./catch-up')
 const { GroupAdmin } = require('./group-admin')
 const { OnlineSet } = require('./online')
 const { Deletion } = require('./deletion')
+const { KeyWait } = require('./key-wait')
 const { purgeStoredCore } = require('./core-purge')
 
 const { directConversationId } = kdf
@@ -95,6 +96,7 @@ class Messenger extends EventEmitter {
     this.delivery = new Delivery({ messenger: this, client: this.blind, kv, now, timers: this.timers, options: options.delivery })
     this.catchUp_ = this.blind ? new CatchUp({ messenger: this, client: this.blind, acks: this.acks, timers: this.timers, options: options.catchUp }) : null
     this.groups = new GroupAdmin(this, options.rekey)
+    this.keyWait = new KeyWait(this, options.keyWait) // key-wait.js: sends pause after a removal (SR M4)
     this.online = new OnlineSet(this, options.sessions) // online.js: active-only sessions (M5)
     this._resumeDelayMs = options.delivery?.resumeDelayMs ?? RESUME_DELAY_MS
     this._adminRetryMs = options.rekey?.retryMs ?? ADMIN_RETRY_MS
@@ -119,6 +121,7 @@ class Messenger extends EventEmitter {
     await this.deletion.resume()
     // A removal interrupted before its delivery stopped (_onControlRecord).
     for (const state of [...this.states.values()]) if (state.removed) (await this.deletion.retire(state))()
+    await this.keyWait.ready()
     this._rotationTimer = this.timers.setInterval(() => this._checkRotations(), ROTATION_CHECK_MS)
     this._adminTimer = this.timers.setInterval(() => this.groups.resume(), this._adminRetryMs)
     // Once direct peers had a chance to connect, fetch what absent members
@@ -205,7 +208,12 @@ class Messenger extends EventEmitter {
 
   // ── Messages ───────────────────────────────────────────────────────────────
 
-  /** Append a message to our core. Online neighbours replicate it directly. */
+  /**
+   * Append a message to our core. Online neighbours replicate it directly.
+   * Resolves { id, coreKey, seq }, or { id, queued: true } while the group
+   * waits for its new key after a removal (key-wait.js): it is sent then,
+   * with a 'queued-sent' event.
+   */
   async send (conversationId, body) {
     const state = this._state(conversationId)
     if (state.removed) throw new Error('v3: removed from ' + conversationId)
@@ -213,8 +221,23 @@ class Messenger extends EventEmitter {
     // the removed member reads. Finish it first, so this goes to the new one.
     if (state.removal) await this.groups.settle(state)
     const id = newMessageId()
-    const result = await this._appendTracked(state, { v: 3, t: RECORD.MESSAGE, id, ts: this.now(), body })
+    const record = { v: 3, t: RECORD.MESSAGE, id, ts: this.now(), body }
+    // Member: the same, but only the owner can move the group on.
+    if (this.keyWait.waiting(state)) {
+      await this.keyWait.enqueue(state, record)
+      return { id, queued: true }
+    }
+    const result = await this._appendTracked(state, record)
     return { id, coreKey: result.coreKey, seq: result.seq }
+  }
+
+  /**
+   * "Waiting for the group key": null, or { since, timedOut, queued: [ids] }
+   * after a removal until the re-key arrives. Past the timeout W11 shows the
+   * queued messages as "Not sent yet"; they still go when the key arrives.
+   */
+  keyStatus (conversationId) {
+    return this.keyWait.status(conversationId)
   }
 
   /** Append to our writer core, and hand the append to delivery. */
@@ -472,10 +495,13 @@ class Messenger extends EventEmitter {
         state.removed = true
         await this._save(state)
         this.emit('removed', { conversationId: state.id })
+        await this.keyWait.forget(state.id)
         await this._closeSession(state.id)
         ;(await this.deletion.retire(state))()
         return
       }
+      // Until the re-key, anything we write the removed member could read.
+      await this.keyWait.begin(state)
       await this._memberGone(state, record.member)
     }
   }
@@ -521,7 +547,7 @@ class Messenger extends EventEmitter {
 
   async _checkRotations () {
     for (const state of this.states.values()) {
-      if (!state.removed && this.now() - state.rotation.startedAt >= ROTATE_AFTER_MS) {
+      if (!state.removed && !this.keyWait.waiting(state) && this.now() - state.rotation.startedAt >= ROTATE_AFTER_MS) {
         await this.rotateCore(state.id).catch(err => this.emit('warning', err))
       }
     }
@@ -573,6 +599,7 @@ class Messenger extends EventEmitter {
     this.timers.clearInterval(this._rotationTimer)
     this.timers.clearInterval(this._adminTimer)
     this.timers.clearTimeout(this._catchUpTimer)
+    this.keyWait.close()
     await this.delivery.close()
     if (this.catchUp_) await this.catchUp_.close()
     if (this.acks) this.acks.close()

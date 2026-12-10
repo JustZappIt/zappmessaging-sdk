@@ -200,13 +200,17 @@ test('messages around the switch all arrive: a member that hasn\'t switched yet 
   const b = await h.createPeer()
   const m = await h.createPeer()
   const conv = await formGroup(owner, [a, b, m])
+  // b is offline for the removal: it hasn't read the removal record (which
+  // would hold its sends, key-wait.js) nor drained its mailbox.
+  await b.messenger._closeSession(conv)
   await owner.messenger.removeFromGroup(conv, m.hex)
   await a.messenger.drainMailbox()
   assert.equal(epochOf(a, conv), 1)
 
-  // b hasn't drained its mailbox: it writes on its old core.
+  // So it writes on its old core.
   assert.equal(epochOf(b, conv), 0)
-  await b.messenger.send(conv, { text: 'late, on the old core' })
+  const late = await b.messenger.send(conv, { text: 'late, on the old core' })
+  assert.equal(b.messenger.conversation(conv).coreEpoch(late.coreKey), 0)
   const aIn = inbox(a.messenger)
   const ownerIn = inbox(owner.messenger)
   await b.messenger.drainMailbox()
