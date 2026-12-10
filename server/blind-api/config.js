@@ -53,7 +53,8 @@ const DEFAULTS = Object.freeze({
   referrerAddsPerReferrerPerHour: 300,
   // The signed history listing (M9). A full listing is two pages; W7 may
   // send each up to three times. The nonce table outlives any flood the
-  // aggregate limit lets through in its 5-minute window (1,200 × 5 < 20,000).
+  // aggregate limit lets through while a nonce is remembered, two 5-minute
+  // windows (1,200 × 10 < 20,000).
   historyPerIdentityPerMinute: 10,
   historyMaxCores: 200,
   historyPageSize: 100,

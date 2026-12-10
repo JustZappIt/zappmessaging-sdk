@@ -61,7 +61,10 @@ class HistoryService {
     this.now = now
     this.maxCores = Math.min(config.historyMaxCores, wire.MAX_CORES)
     this.pageSize = Math.min(config.historyPageSize, wire.MAX_PAGE)
-    this.nonces = new NonceTable({ maxAgeMs: wire.MAX_AGE_MS, max: config.historyMaxNonces, now })
+    // A request is good while its ts is within the window either side of
+    // now, so one dated ahead stays valid for up to two windows after it is
+    // first seen: its nonce must be remembered that long.
+    this.nonces = new NonceTable({ maxAgeMs: 2 * wire.MAX_AGE_MS, max: config.historyMaxNonces, now })
     this.limiter = new KeyedLimiter({ ratePerMinute: config.historyPerIdentityPerMinute, maxKeys: 50000, now })
   }
 

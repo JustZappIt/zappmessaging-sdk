@@ -80,6 +80,15 @@ test('replay: an identical retry passes three times, then nothing; a reused nonc
   assert.match(stale.body.error, /stale/)
   assert.equal((await post(bp, request(bp, m, { ts: bp.clock.now() + 6 * 60 * 1000 }))).status, 403, 'from the future')
 
+  // A request dated ahead stays valid after its first window: its nonce is
+  // remembered for as long as its ts passes.
+  const ahead = request(bp, m, { ts: bp.clock.now() + 4 * 60 * 1000 })
+  assert.equal((await post(bp, ahead)).status, 200)
+  bp.clock.offset += 6 * 60 * 1000
+  assert.equal((await post(bp, ahead)).status, 200, 'second copy, inside its ts window')
+  assert.equal((await post(bp, ahead)).status, 200, 'third copy')
+  assert.equal((await post(bp, ahead)).status, 403, 'a fourth copy is still a replay')
+
   // Past the window a captured request is stale, whatever the nonce table forgot.
   const captured = request(bp, crypto.keyPair())
   bp.clock.offset += 6 * 60 * 1000
