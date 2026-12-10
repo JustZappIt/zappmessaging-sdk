@@ -17,7 +17,9 @@
  *                                    v3/ack  → mailbox-read (signed by the identity, like a read)
  *
  * Push (P1) and the history listing (M9) use `jsonCall(request)` with their
- * own classes: push-register, push-ping, history-listing.
+ * own classes: push-register, push-ping, history-listing. M10b's v2 import
+ * session sends its v2 mailbox calls (/list, /ack, /put on the mailbox host)
+ * as v2-import, which W7 sends over Nym only, never directly.
  *
  * A non-2xx answer rejects with err.status set, which is how the core tells
  * a refusal (4xx: don't retry) from a failure (BlindPeerClient.refused).
@@ -37,7 +39,7 @@ const ROUTE_CLASSES = Object.freeze({
   'v3/ack': 'mailbox-read'
 })
 
-const CLASSES = Object.freeze(['hold', 'ack', 'mailbox-deposit', 'mailbox-read', 'push-register', 'push-ping', 'history-listing'])
+const CLASSES = Object.freeze(['hold', 'ack', 'mailbox-deposit', 'mailbox-read', 'push-register', 'push-ping', 'history-listing', 'v2-import'])
 
 class HttpError extends Error {
   constructor (status, message) {

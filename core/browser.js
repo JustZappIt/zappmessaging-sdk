@@ -16,6 +16,8 @@
  *   relayBlindPeer                   blind-peer links over the relay, hold/ack over HTTP
  *   corePost / jsonCall / HttpError  the route-classed HTTP seam
  *   IdbStorage / IdbKV / retention   sealed IndexedDB storage (M6) and its retention hooks
+ * - ImportSession / ImportSessionError: the one-time, receive-only v2 import
+ *   session (M10b, lib/v2-import/), for W16's "Bring back chats"
  * - v3: the whole protocol module (Messenger, OnlineSet, kdf, wire, ...)
  */
 
@@ -28,6 +30,7 @@ const { IdbKV } = require('./lib/browser/idb-kv')
 const IdbStorage = require('./lib/idb-storage')
 const retention = require('./lib/idb-storage/retention')
 const v3 = require('./lib/v3')
+const { ImportSession, ImportSessionError } = require('./lib/v2-import/session')
 
 module.exports = {
   createWebMessenger,
@@ -43,5 +46,7 @@ module.exports = {
   IdbStorage,
   IdbKV,
   retention,
+  ImportSession,
+  ImportSessionError,
   v3
 }

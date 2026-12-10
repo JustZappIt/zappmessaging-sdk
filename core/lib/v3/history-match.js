@@ -112,11 +112,12 @@ function key (value) {
 /**
  * A decoded block as a chat message by `sender`, or { reject } with why.
  * Controls (`type` set: receipts, core keys, group records) are skipped:
- * only messages are history. Group records never belong in a DM.
+ * only messages are history. Group records never belong in a DM; a group's
+ * core (M10b) passes `groupTopicHex`, and then only that group's records do.
  */
-function toMessage (value, sender) {
+function toMessage (value, sender, { groupTopicHex = null } = {}) {
   if (value.type != null) return { reject: 'control' }
-  if (value.groupTopicHex != null) return { reject: 'group' }
+  if (groupTopicHex !== null ? value.groupTopicHex !== groupTopicHex : value.groupTopicHex != null) return { reject: 'group' }
   if (typeof value.senderId !== 'string' || value.senderId.toLowerCase().replace(/^0x/, '') !== sender) return { reject: 'sender' }
   const record = {}
   for (const field of FIELDS) if (value[field] != null) record[field] = value[field]
