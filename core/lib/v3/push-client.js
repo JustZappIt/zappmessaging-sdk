@@ -135,6 +135,8 @@ class PushClient {
     if (!id || !secret || !tokenKey) throw new Error('push: bad registration answer')
     const maxTtl = Number.isSafeInteger(res.maxTokenTtlMs) && res.maxTokenTtlMs > DAY_MS ? res.maxTokenTtlMs - DAY_MS : this.tokenTtlMs
     this._retire()
+    // Tokens of the retired subscription die when it is unregistered.
+    this.state.revocations = []
     this.state.sub = { id: res.id, secret: res.secret, tokenKey: res.tokenKey, vapidKey, ttl: Math.min(this.tokenTtlMs, maxTtl) }
     await this._save()
     this.flush().catch(() => {})
