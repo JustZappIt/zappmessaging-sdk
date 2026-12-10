@@ -77,19 +77,19 @@ class KeyWait {
   /** A removal record for the state's current epoch was read. */
   async begin (state) {
     if (this.m.closed || state.isOwner()) return
-    const w = this.waits.get(state.id)
+    let w = this.waits.get(state.id)
     if (w && w.epoch >= state.epoch) return
+    // In memory first, in the tick the record was read: a send from here on
+    // queues, even one made while the wait is being saved.
     if (w) { // another removal while the last queue is still going out
       w.epoch = state.epoch
       w.since = this.m.now()
-      await this._save(state.id, w)
       this._arm(state.id, w)
     } else {
-      const saved = { epoch: state.epoch, since: this.m.now(), queue: [] }
-      await this.m.kv.put(PREFIX + state.id, saved)
-      this._track(state.id, saved)
+      w = this._track(state.id, { epoch: state.epoch, since: this.m.now(), queue: [] })
     }
-    this._emit(state.id, 'waiting')
+    await this._save(state.id, w)
+    if (this.waits.get(state.id) === w) this._emit(state.id, 'waiting')
   }
 
   /** Queue a message while waiting. */
@@ -148,6 +148,7 @@ class KeyWait {
     const w = { ...saved, queue: saved.queue.slice(), delay: 0, gen: 0, drainTimer: null, timeoutTimer: null }
     this.waits.set(id, w)
     this._arm(id, w)
+    return w
   }
 
   /** The timeout, and mailbox drains now, then backing off. */

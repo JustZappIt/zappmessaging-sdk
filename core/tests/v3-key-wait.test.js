@@ -197,3 +197,30 @@ test('key wait: the queue is bounded', { timeout: 90000 }, async (t) => {
   await assert.rejects(a.messenger.send(conv, { n: 'one too many' }), /waiting for the group key/)
   assert.equal(a.messenger.keyStatus(conv).queued.length, MAX_QUEUED)
 })
+
+test('key wait: a send made while the wait is still being saved is queued, not written under the old secret', { timeout: 90000 }, async (t) => {
+  const h = await harness(t)
+  const { owner, a, m, conv, gate } = await setup(h)
+  // Hold the wait's first save open, as a slow IndexedDB transaction would.
+  let release
+  const saving = new Promise(resolve => { release = resolve })
+  let started = false
+  const put = a.kv.put.bind(a.kv)
+  a.kv.put = async (key, value) => {
+    if (key === KEY_WAIT_PREFIX + conv && !started) {
+      started = true
+      await saving
+    }
+    return put(key, value)
+  }
+  gate.on = true
+  const removing = owner.messenger.removeFromGroup(conv, m.hex)
+  await until(() => started, { what: 'a began saving the wait' })
+  const old = oldCoreOf(a, conv)
+  const r = await a.messenger.send(conv, { text: 'during the save' })
+  assert.equal(r.queued, true)
+  assert.equal(a.messenger.sync.entry(old.key).core.length, old.length, 'nothing appended under the old epoch')
+  release()
+  await removing
+  assert.deepEqual(a.messenger.keyStatus(conv).queued, [r.id])
+})
