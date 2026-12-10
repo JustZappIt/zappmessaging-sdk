@@ -37,7 +37,8 @@ Other answers: `400` malformed, `403` wrong secret or origin, `404`, `405`, `413
 | What | Default |
 |---|---|
 | Pings per token | burst of 3, then 1 per 20 s |
-| Pings per subscription | 1000 per day |
+| Pushes per subscription | 1000 per UTC day (`PUSH_SUBSCRIPTION_DAILY_PINGS`), counted when a push is sent to the push service. Pings that join a push already waiting (coalescing) count nothing |
+| Pushes per token | 250 per UTC day (`PUSH_TOKEN_DAILY_PUSHES`): one sender's share of a recipient's day. A token is charged for the pushes its own pings scheduled |
 | Management calls per subscription | 60 per hour |
 | Registrations | 120 per minute in all |
 | Requests | 12 000 per minute in all (a CPU guard) |
@@ -45,7 +46,7 @@ Other answers: `400` malformed, `403` wrong secret or origin, `404`, `405`, `413
 | Revocations | 256 per subscription, 100 000 in all |
 | Token lifetime | 31 days at most (the client uses 30) |
 | Outbound | 8 in flight, 5000 queued, 10 s timeout |
-| Coalescing | one push per subscription per 10 s, plus at most one trailing push |
+| Coalescing | one push per subscription per 60 s, plus at most one trailing push |
 | Request body | 8 KB |
 
 Answers from the push service:

@@ -53,7 +53,16 @@ const DEFAULTS = Object.freeze({
   // subscription; management calls per subscription; global guards.
   tokenBurst: 3,
   tokenRefillMs: 20000,
+  // Pushes sent to the push service per subscription per UTC day (M5): pings
+  // coalesced into one push count once. The name is kept for the deploy
+  // environment (PUSH_SUBSCRIPTION_DAILY_PINGS).
   subscriptionDailyPings: 1000,
+  // The share of those one token may cause, so one sender can't use up a
+  // recipient's day. The client pings a member at most once per conversation
+  // every 2 minutes, at most 30 pushes an hour per token: 250 is over eight
+  // hours of nonstop messaging to someone who never opens Zapp, and it takes
+  // four tokens to reach the daily cap.
+  tokenDailyPushes: 250,
   subscriptionHourlyCalls: 60,
   registerPerMinute: 120,
   requestsPerMinute: 12000,
@@ -62,7 +71,8 @@ const DEFAULTS = Object.freeze({
   pushTtlSeconds: 3600,
   pushTopic: 'msg',
   pushUrgency: 'high',
-  coalesceMs: 10000,
+  // The notice is always "New message", so one push a minute says it all.
+  coalesceMs: 60000,
   sendConcurrency: 8,
   sendQueueMax: 5000,
   sendTimeoutMs: 10000,
@@ -120,6 +130,7 @@ function fromEnv (env = process.env) {
     endpointHosts: list(env.PUSH_ENDPOINT_HOSTS),
     maxSubscriptions: int(env.PUSH_MAX_SUBSCRIPTIONS),
     subscriptionDailyPings: int(env.PUSH_SUBSCRIPTION_DAILY_PINGS),
+    tokenDailyPushes: int(env.PUSH_TOKEN_DAILY_PUSHES),
     registerPerMinute: int(env.PUSH_REGISTER_PER_MINUTE),
     requestsPerMinute: int(env.PUSH_REQUESTS_PER_MINUTE)
   }

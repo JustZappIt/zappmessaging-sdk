@@ -61,7 +61,7 @@ function subscriptionKeys () {
 
 /**
  * Start a push server. Options: `config` overrides, `keys` (VapidKeys),
- * `clock`, `dataDir` (true for a fresh temp dir).
+ * `clock`, `dataDir` (true for a fresh temp dir), `timers` (the sender's).
  */
 async function startPush (opts = {}) {
   const svc = opts.service || await fakePushService()
@@ -83,6 +83,7 @@ async function startPush (opts = {}) {
     keys,
     now: c.now,
     transport: httpsTransport({ timeoutMs: 5000, lib: http }),
+    timers: opts.timers,
     log: (line) => logs.push(line)
   })
   const { port } = await push.listen()

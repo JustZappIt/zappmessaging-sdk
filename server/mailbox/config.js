@@ -23,6 +23,13 @@ const DEFAULTS = Object.freeze({
   requestTimeoutMs: 30 * 1000,
   // One aggregate ceiling over the phones' v1 HTTP requests, as before M7.
   maxHttpRequestsPerMinute: 600,
+  // The phones' Protomux `put` (M4): bytes one source (address, IPv6 /64)
+  // may send per day, checked first, then an aggregate ceiling. A phone
+  // sends one envelope (16 KiB at most) per invite it can't hand over live,
+  // so the byte cap is about a thousand full group invites, kept generous
+  // for carrier NAT, where many phones share an address.
+  protomuxPutsPerMinute: 600,
+  protomuxDailyBytesPerSource: 16 * MIB,
   // The web's v3 routes: an overload guard over every request before it is
   // checked. Every web user shares the Nym exits, so a ceiling near honest
   // load would let one client 429 everyone (SR). Fairness is below.
@@ -90,6 +97,8 @@ function fromEnv (env = process.env) {
     corsOrigins: list(env.INVITE_MAILBOX_CORS_ORIGINS, DEFAULTS.corsOrigins),
     sourceHeader: env.INVITE_MAILBOX_SOURCE_HEADER !== undefined ? env.INVITE_MAILBOX_SOURCE_HEADER.toLowerCase() : DEFAULTS.sourceHeader,
     maxHttpRequestsPerMinute: integer(env.INVITE_MAILBOX_MAX_RPM, DEFAULTS.maxHttpRequestsPerMinute),
+    protomuxPutsPerMinute: integer(env.INVITE_MAILBOX_PROTOMUX_PUT_RPM, DEFAULTS.protomuxPutsPerMinute),
+    protomuxDailyBytesPerSource: bytes(env.INVITE_MAILBOX_PROTOMUX_DAILY_BYTES, DEFAULTS.protomuxDailyBytesPerSource),
     maxV3RequestsPerMinute: integer(env.INVITE_MAILBOX_V3_MAX_RPM, DEFAULTS.maxV3RequestsPerMinute),
     v3DepositsPerMinute: integer(env.INVITE_MAILBOX_V3_DEPOSITS_RPM, DEFAULTS.v3DepositsPerMinute),
     maxBytesPerRecipient: bytes(env.INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipient),

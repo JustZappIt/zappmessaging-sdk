@@ -43,6 +43,8 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `INVITE_MAILBOX_HTTP_PORT` | `49739` | Mailbox HTTP listener |
 | `INVITE_MAILBOX_HTTP_HOST` | `127.0.0.1` | Keep on loopback; terminate TLS in front |
 | `INVITE_MAILBOX_MAX_RPM` | `600` | Aggregate HTTP request ceiling for the phones' v1 routes |
+| `INVITE_MAILBOX_PROTOMUX_DAILY_BYTES` | `16mb` | Envelope bytes one address (IPv6: one /64) may send to the phones' Protomux `put` per day, refused attempts included; checked before the ceiling below. Generous because phones behind carrier NAT share an address |
+| `INVITE_MAILBOX_PROTOMUX_PUT_RPM` | `600` | Aggregate ceiling over the phones' Protomux `put` |
 | `INVITE_MAILBOX_V3_MAX_RPM` | `12000` | Overload guard over the web's v3 routes, before any check. Not a fairness limit: every web user shares the Nym exits, so a ceiling near honest load lets one client 429 them all. The nonce table grows with it |
 | `INVITE_MAILBOX_V3_DEPOSITS_RPM` | `600` | v3 deposits of new boxes, charged after the proof of work (a box sent again is answered as a retry and not charged); signed reads keep their per-identity limit only |
 | `INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT` | `262144` | Byte budget per v1 (phone) mailbox |
@@ -160,11 +162,24 @@ entries, bytes and deposits per source per day are capped; a mailbox at its cap
 refuses new deposits and never drops what it holds (a handful of addresses
 could otherwise rank a person's real invites out of their mailbox). The whole
 store has a disk budget: under pressure it drops the newest entries of the
-largest recent depositors (bytes in the last 24 h per source), never older
-mail, and a depositor larger than everyone left is refused. A source is the
-client address (an IPv6 address counts per /64), salted and hashed in memory
-for about a day; nothing about a depositor is written to disk. Through Nym many
-people share an exit address, so there proof of work is what a flood pays.
+largest depositors (the bytes each source still has stored, all deposited in
+the last 30 days), down to the size of the one depositing and never from a
+smaller one, and a depositor larger than everyone left is refused. A flood
+therefore stays evictable for its whole 30 days. A source is the client
+address (an IPv6 address counts per /64), salted and hashed, and kept in memory
+only, beside each of its entries, until the entry is acked, evicted or 30 days
+old. At most 100,000 entries are tracked (40 to 65 MB); when that is full, a
+deposit makes room the same way or is refused. Nothing about a depositor is
+written to disk. The salt is random per process, so a restart forgets every
+source. Entries stored before it are then ranked by the day their file was
+last written (the file's own modification time): each day counts as one
+source, by its files' disk charge, newest file first, and only when the disk
+is short. A flood on disk at a restart is one or a few large days, so it goes
+first; an earlier day's mail is reached only once every larger day is down to
+its size. The cost: those entries no longer have their own sources, so a flood
+sent after a restart from many addresses, each smaller than a day, can reach
+them once the larger days are gone. Through Nym many people share an exit
+address, so there proof of work is what a flood pays.
 Listings are paged so a flooded mailbox stays drainable.
 
 An entry's id is a hash of what was deposited, and an ack leaves a small

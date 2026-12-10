@@ -27,8 +27,9 @@ const { VapidKey, VapidKeys } = require('./vapid')
  * @param {Function} [o.transport] the outbound push request (tests pass a fake push service)
  * @param {Function} [o.now]
  * @param {(line: string) => void} [o.log]
+ * @param {{setTimeout: Function, clearTimeout: Function}} [o.timers] the sender's (tests)
  */
-function createPushServer ({ config: overrides = {}, keys = null, transport = null, now = Date.now, log = () => {} } = {}) {
+function createPushServer ({ config: overrides = {}, keys = null, transport = null, now = Date.now, log = () => {}, timers = undefined } = {}) {
   const config = Object.isFrozen(overrides) ? overrides : makeConfig(overrides)
   if (!keys) {
     keys = new VapidKeys({
@@ -39,7 +40,7 @@ function createPushServer ({ config: overrides = {}, keys = null, transport = nu
   const metrics = new Metrics()
   const store = new SubscriptionStore({ config, now, metrics })
   const limits = new Limits({ config, now })
-  const sender = new Sender({ config, store, keys, metrics, transport, now })
+  const sender = new Sender({ config, store, keys, metrics, transport, now, timers, onPush: (id, token) => limits.pushed(id, token) })
   const service = new PushService({ config, store, keys, limits, sender, metrics, now })
   const server = createHttpServer({ service, config, limits, metrics })
   let sweepTimer = null

@@ -44,15 +44,103 @@ test('spam test: one token gets its burst, then 1 per 20 s; other tokens are una
 })
 
 test('spam test: an issuer minting many tokens hits the per-subscription daily cap', async (t) => {
-  const p = await setup(t, { config: { subscriptionDailyPings: 20 } })
+  // No coalescing here, so every accepted ping is one push sent (M5).
+  const p = await setup(t, { config: { subscriptionDailyPings: 20, coalesceMs: 0 } })
   const reg = (await p.register('selfspam')).json
   const other = (await p.register('other')).json
   let accepted = 0
-  for (let i = 0; i < 30; i++) if ((await p.raw('/v1/push/ping', { body: { token: tokenFor(reg, p.clock.now()) } })).status === 202) accepted++
+  for (let i = 0; i < 30; i++) {
+    if ((await p.raw('/v1/push/ping', { body: { token: tokenFor(reg, p.clock.now()) } })).status === 202) accepted++
+    await p.push.sender.idle()
+  }
   assert.equal(accepted, 20)
+  assert.equal(p.svc.requests.length, 20, 'the cap counts pushes sent')
   assert.equal((await p.raw('/v1/push/ping', { body: { token: tokenFor(other, p.clock.now()) } })).status, 202, 'other subscriptions unaffected')
   p.clock.advance(DAY)
   assert.equal((await p.raw('/v1/push/ping', { body: { token: tokenFor(reg, p.clock.now()) } })).status, 202, 'the cap resets the next day')
+})
+
+/** The sender's timers, fired by hand: coalescing runs on the test's clock. */
+function fakeTimers () {
+  const live = new Set()
+  return {
+    setTimeout (fn) {
+      const h = { fn, unref () {} }
+      live.add(h)
+      return h
+    },
+    clearTimeout (h) { live.delete(h) },
+    fire () {
+      const due = [...live]
+      live.clear()
+      for (const h of due) h.fn()
+    },
+    get size () { return live.size }
+  }
+}
+
+test('M5: the daily cap counts pushes sent; a busy group\'s pings within 60 s coalesce and count once', async (t) => {
+  const timers = fakeTimers()
+  const p = await setup(t, { config: { subscriptionDailyPings: 4 }, timers })
+  assert.equal(p.push.config.coalesceMs, 60000, 'coalescing over 60 s by default')
+  const reg = (await p.register('busy-group')).json
+  const statuses = []
+  for (let round = 0; round < 3; round++) {
+    // Twenty members, each with its own token, ping within 20 s.
+    for (let i = 0; i < 20; i++) {
+      statuses.push((await p.raw('/v1/push/ping', { body: { token: tokenFor(reg, p.clock.now()) } })).status)
+      p.clock.advance(1000)
+    }
+    await p.push.sender.idle()
+    // The trailing push goes once 60 s have passed since the first.
+    p.clock.advance(40000)
+    timers.fire()
+    await p.push.sender.idle()
+    p.clock.advance(61000)
+  }
+  assert.deepEqual(statuses.slice(0, 40), new Array(40).fill(202), 'two rounds: forty pings, four pushes')
+  assert.deepEqual(statuses.slice(40), new Array(20).fill(429), 'the cap is reached by pushes, not pings')
+  assert.equal(p.svc.requests.length, 4)
+  const counters = p.push.metrics().counters
+  assert.equal(counters.pingsLimitedDaily, 20)
+  assert.equal(counters.pingsCoalesced, 36)
+  p.clock.advance(DAY)
+  assert.equal((await p.raw('/v1/push/ping', { body: { token: tokenFor(reg, p.clock.now()) } })).status, 202, 'the next UTC day')
+})
+
+test('M5: one sender\'s token gets only its share of a recipient\'s day; other members still get through', async (t) => {
+  const timers = fakeTimers()
+  const p = await setup(t, { config: { tokenDailyPushes: 2, subscriptionDailyPings: 10 }, timers })
+  const reg = (await p.register('victim')).json
+  const hostile = tokenFor(reg, p.clock.now())
+  const ping = async (token) => (await p.raw('/v1/push/ping', { body: { token } })).status
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await ping(hostile), 202)
+    await p.push.sender.idle()
+    p.clock.advance(61000)
+  }
+  assert.equal(await ping(hostile), 429, 'its share is used up')
+  assert.equal(p.push.metrics().counters.pingsLimitedShare, 1)
+  assert.equal(p.svc.requests.length, 2)
+  // Another member's token still wakes the device.
+  const friend = tokenFor(reg, p.clock.now())
+  assert.equal(await ping(friend), 202)
+  await p.push.sender.idle()
+  assert.equal(p.svc.requests.length, 3)
+  // A ping that joins a push already waiting costs nothing, so it is taken.
+  p.clock.advance(1000)
+  assert.equal(await ping(tokenFor(reg, p.clock.now())), 202)
+  assert.equal(timers.size, 1, 'a trailing push waits')
+  p.clock.advance(20000)
+  // Past its share it is refused even now, so its answer can't tell it that
+  // someone else's ping is waiting; the waiting push still goes.
+  assert.equal(await ping(hostile), 429, 'no 202 that says a push is waiting')
+  timers.fire()
+  await p.push.sender.idle()
+  assert.equal(p.svc.requests.length, 4)
+  // The share is per UTC day.
+  p.clock.advance(DAY)
+  assert.equal(await ping(hostile), 202)
 })
 
 test('registration flood: the global per-minute limit holds, and working subscriptions are never evicted', async (t) => {

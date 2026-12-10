@@ -26,6 +26,7 @@ const { NonceTable } = require('../../server/mailbox/nonces')
 const { DAY } = require('../../server/mailbox/config')
 const { startMailbox, ORIGIN } = require('./helpers/mailbox-server')
 const { sourceAddress } = require('../../server/mailbox/http')
+const phone = require('../lib/invite-mailbox')
 
 const tag = () => b4a.toString(hcrypto.randomBytes(32), 'hex')
 const box = (n = 300) => hcrypto.randomBytes(n)
@@ -78,26 +79,126 @@ test('M7 (g) flood: a source spraying many recipients never evicts others\' mail
   for (const v of victims) assert.equal(count(s, v), 1)
 })
 
-test('M7 (g) after a restart nothing stored is "recent", so a flood can evict none of it', async t => {
-  const s = store(t, { diskBudgetBytes: 4 * BLOCK })
-  for (let i = 0; i < 4; i++) s.putV3(tag(), box(), 'flooder')
-  const again = new MailboxStore({ directory: s.directory, diskBudgetBytes: 4 * BLOCK })
-  assert.equal(again.total, 4 * BLOCK, 'the disk charge is rebuilt from file sizes')
-  assert.throws(() => again.putV3(tag(), box(), 'someone'), /is full/)
+test('H4 restart: what was stored before a restart ranks by day, so a flood present at the restart goes first and an earlier day\'s mail stays', async t => {
+  const s = store(t, { diskBudgetBytes: 8 * BLOCK })
+  const friend = tag()
+  s.putV3(friend, box(), 'friend')
+  const flood = []
+  for (let i = 0; i < 7; i++) {
+    const to = tag()
+    s.putV3(to, box(), 'flooder')
+    flood.push(to)
+  }
+  // Only file times survive a restart: the friend's from three days ago,
+  // the flood's from yesterday, a second apart.
+  const file = to => path.join(s.directory, 'v3', to + '.json')
+  const ago = ms => new Date(Date.now() - ms)
+  fs.utimesSync(file(friend), ago(3 * DAY), ago(3 * DAY))
+  flood.forEach((to, i) => fs.utimesSync(file(to), ago(DAY - i * 1000), ago(DAY - i * 1000)))
+
+  const again = new MailboxStore({ directory: s.directory, diskBudgetBytes: 8 * BLOCK })
+  assert.equal(again.total, 8 * BLOCK, 'the disk charge is rebuilt from file sizes')
+  for (let i = 0; i < 6; i++) again.putV3(tag(), box(), 'newcomer-' + i)
+  assert.deepEqual(flood.map(to => count(again, to)), [1, 0, 0, 0, 0, 0, 0], 'the flood\'s day goes, newest first')
+  assert.equal(count(again, friend), 1, 'an earlier, smaller day is untouched')
+  assert.equal(again.stats().evicted, 6)
+  // A depositor no smaller than any day, and larger than every source, is refused.
+  assert.throws(() => again.putV3(tag(), box(BLOCK + 1), 'big'), /is full/)
+  assert.equal(count(again, friend), 1)
+  assert.equal(count(again, flood[0]), 1)
 })
 
-test('M7 (g) an entry older than 24 h is never evicted, even before the sweep forgets it', async t => {
+test('H4 restart: entries from before a restart are evicted for the disk only, never to free bookkeeping', async t => {
+  const s = store(t)
+  const before = []
+  for (let i = 0; i < 3; i++) {
+    const to = tag()
+    s.putV3(to, box(), 'flooder')
+    before.push(to)
+  }
+  const again = new MailboxStore({ directory: s.directory, maxRecent: 2 })
+  again.putV3(tag(), box(), 'a')
+  again.putV3(tag(), box(), 'b')
+  // The bookkeeping is full, the disk is not, and no source is larger.
+  assert.throws(() => again.putV3(tag(), box(), 'c'), /is full/)
+  for (const to of before) assert.equal(count(again, to), 1)
+  assert.equal(again.stats().evicted, 0)
+})
+
+test('M7 (g), owner decision on H4: an entry older than 24 h stays evictable by a smaller depositor, even after the hourly prune', async t => {
   const s = store(t, { diskBudgetBytes: 2 * BLOCK })
   const old = tag()
-  s.putV3(old, box(), 'flooder')
+  s.putV3(old, box(1000), 'flooder')
   s.clock.offset += DAY + 1000
-  s.putV3(tag(), box(), 'flooder')
-  // Full. A newcomer may push out only the flooder's entry from today.
+  const today = tag()
+  s.putV3(today, box(1000), 'flooder')
+  s.prune()
+  // Full. A newcomer pushes out the flooder's newest entry, the next smaller
+  // depositor its day-old one.
   const late = tag()
   s.putV3(late, box(), 'newcomer')
-  assert.throws(() => s.putV3(tag(), box(), 'another'), /is full/)
-  assert.equal(count(s, old), 1)
+  assert.equal(count(s, today), 0)
+  const later = tag()
+  s.putV3(later, box(), 'another')
+  assert.equal(count(s, old), 0, 'a day-old flood entry is evicted')
+  // Nobody larger than a newcomer is left, so the next one is refused.
+  assert.throws(() => s.putV3(tag(), box(), 'third'), /is full/)
   assert.equal(count(s, late), 1)
+  assert.equal(count(s, later), 1)
+})
+
+test('H4: a 25-hour-old and a 29-day-old flood are evictable by a smaller depositor', async t => {
+  for (const age of [25 * 60 * 60 * 1000, 29 * DAY]) {
+    const s = store(t, { diskBudgetBytes: 10 * BLOCK })
+    const friend = tag()
+    s.putV3(friend, box(), 'friend')
+    const flood = []
+    for (let i = 0; i < 9; i++) {
+      const to = tag()
+      s.putV3(to, box(1000), 'flooder')
+      flood.push(to)
+    }
+    assert.throws(() => s.putV3(tag(), box(1000), 'flooder'), /is full/, 'the store is full')
+    s.clock.offset += age
+    // The hourly prune and the daily sweep have run meanwhile.
+    s.prune()
+    await s.sweep()
+    const late = []
+    for (let i = 0; i < 5; i++) {
+      const to = tag()
+      s.putV3(to, box(), 'newcomer-' + i)
+      late.push(to)
+    }
+    assert.equal(flood.filter(to => count(s, to) === 1).length, 4, 'five flood entries made room, newest first')
+    assert.deepEqual(flood.slice(0, 4).map(to => count(s, to)), [1, 1, 1, 1])
+    for (const to of late) assert.equal(count(s, to), 1)
+    assert.equal(count(s, friend), 1, 'the friend\'s mail is untouched')
+    assert.equal(s.stats().evicted, 5)
+  }
+})
+
+test('H4: the depositor bookkeeping is bounded; a flood that fills it is evicted like a disk flood, never forgotten', async t => {
+  const s = store(t, { maxRecent: 10 })
+  const friend = tag()
+  s.putV3(friend, box(), 'friend')
+  const flood = []
+  for (let i = 0; i < 9; i++) {
+    const to = tag()
+    s.putV3(to, box(1000), 'flooder')
+    flood.push(to)
+  }
+  // The disk has room, but the bookkeeping is full and nobody is larger.
+  assert.throws(() => s.putV3(tag(), box(1000), 'flooder'), /is full/)
+  assert.equal(s.recent.size, 10)
+  // Smaller depositors push the flood out, down to its oldest entry.
+  for (let i = 0; i < 8; i++) s.putV3(tag(), box(), 'newcomer-' + i)
+  assert.equal(flood.filter(to => count(s, to) === 1).length, 1)
+  assert.equal(count(s, flood[0]), 1)
+  s.putV3(tag(), box(10), 'tiny')
+  assert.equal(count(s, flood[0]), 0, 'the oldest flood entry is still evictable')
+  assert.equal(count(s, friend), 1)
+  assert.ok(s.recent.size <= 10)
+  assert.ok(s.sourceBytes.size <= 10)
 })
 
 test('M7 (g) a full mailbox refuses and pushes nothing out: a few addresses can\'t delete a pending invite', async t => {
@@ -156,6 +257,66 @@ test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
   assert.equal(sourceAddress('::1'), '0:0:0:0::/64')
   assert.equal(sourceAddress('fe80::1%en0'), 'fe80:0:0:0::/64')
   assert.equal(sourceAddress('not an address'), 'not an address')
+})
+
+/** A phone's Protomux put, from `host`, as the shipped v1 client sends it. */
+function phonePut (env, host, invite = { type: 'direct_invite' }) {
+  const sender = hcrypto.keyPair()
+  const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+  const dht = env.network.dht(sender, { host })
+  return phone.throughDht(dht, sender, env.keyPair.publicKey, null, req => phone.putInvite(req, sender, to, invite))
+}
+
+/** The server's refusal, as the phone's RPC client reports it. */
+const refused = pattern => err => pattern.test(String(err.cause && err.cause.message))
+
+function envelopeBytes (invite = { type: 'direct_invite' }) {
+  const kp = hcrypto.keyPair()
+  return Buffer.byteLength(phone.encryptInvite(invite, kp, b4a.toString(hcrypto.keyPair().publicKey, 'hex')))
+}
+
+test('M4: honest phones fit the Protomux put limits: one address sends 30 full-size group invites in a day', async t => {
+  const env = await startMailbox(t)
+  const invite = { type: 'group_invite', padding: 'x'.repeat(phone.MAX_ENVELOPE_BYTES / 2 - 300) }
+  assert.ok(envelopeBytes(invite) > 15 * 1024, 'close to the 16 KB cap')
+  for (let i = 0; i < 30; i++) assert.equal(await phonePut(env, '198.51.100.20', invite), true)
+  assert.equal(env.mailbox.metrics().counters['v1.stored'], 30)
+})
+
+test('M4: the phones\' Protomux put has a daily byte cap per address (IPv6 per /64); others are unaffected and it refills', async t => {
+  const n = envelopeBytes()
+  const env = await startMailbox(t, { config: { protomuxDailyBytesPerSource: 3 * n + 10 } })
+  for (let i = 0; i < 3; i++) await phonePut(env, '198.51.100.1')
+  await assert.rejects(phonePut(env, '198.51.100.1'), refused(/daily bytes/))
+  assert.equal(await phonePut(env, '198.51.100.2'), true, 'another address')
+  for (const host of ['2001:db8:1:2::1', '2001:db8:1:2::2', '2001:db8:1:2:ffff::3']) await phonePut(env, host)
+  await assert.rejects(phonePut(env, '2001:db8:1:2::4'), refused(/daily bytes/), 'one /64 is one source')
+  assert.equal(await phonePut(env, '2001:db8:1:3::1'), true)
+  // A sliding 24-hour window, estimated from two fixed ones: clear once both have passed.
+  env.clock.offset += 2 * DAY
+  assert.equal(env.mailbox.metrics().gauges['v1.putSources'], 4)
+  // The hourly prune drops the hashed addresses the meter no longer needs.
+  env.mailbox.prune()
+  assert.equal(env.mailbox.metrics().gauges['v1.putSources'], 0)
+  assert.equal(await phonePut(env, '198.51.100.1'), true, 'after the window')
+  assert.equal(env.mailbox.metrics().counters['v1.putDaily'], 2)
+})
+
+test('M4: an aggregate ceiling over Protomux puts, which one address\'s flood can\'t spend past its own byte cap', async t => {
+  const n = envelopeBytes()
+  const env = await startMailbox(t, { config: { protomuxPutsPerMinute: 5, protomuxDailyBytesPerSource: 3 * n + 10 } })
+  for (let i = 0; i < 3; i++) await phonePut(env, '203.0.113.1')
+  // The flooder keeps going; each attempt is refused before the ceiling.
+  for (let i = 0; i < 10; i++) await assert.rejects(phonePut(env, '203.0.113.1'), refused(/daily bytes/))
+  assert.equal(await phonePut(env, '203.0.113.2'), true)
+  assert.equal(await phonePut(env, '203.0.113.3'), true)
+  await assert.rejects(phonePut(env, '203.0.113.4'), refused(/rate limited/))
+  env.clock.offset += 60 * 1000
+  assert.equal(await phonePut(env, '203.0.113.4'), true, 'the ceiling is per minute')
+  const counters = env.mailbox.metrics().counters
+  assert.equal(counters['v1.putLimited'], 1)
+  assert.equal(counters['v1.putDaily'], 10)
+  assert.equal(counters['v1.stored'], 6)
 })
 
 test('M7 the web routes have their own aggregate limit, so a web flood can\'t 429 the phones', async t => {
@@ -229,17 +390,31 @@ test('M7 restart: entries, dedupe records and the disk charge survive', async t 
 
 test('M7 bounded memory: the recent index, the nonce table and the per-key limiters stay under their caps', async t => {
   const s = store(t, { maxRecent: 50 })
-  for (let i = 0; i < 300; i++) s.putV3(tag(), box(40), 'src-' + (i % 7))
+  for (let i = 0; i < 300; i++) {
+    try {
+      s.putV3(tag(), box(40), 'src-' + (i % 7))
+    } catch (err) {
+      // A full bookkeeping refuses a depositor nobody is larger than (H4).
+      assert.equal(err.code, 'full')
+    }
+  }
   assert.ok(s.recent.size <= 50)
   await s.sweep()
   assert.ok([...s.bySource.values()].reduce((n, st) => n + st.length, 0) <= 50, 'stacks drop stale ids at the sweep')
+  assert.ok(s.sourceBytes.size <= 7)
   assert.ok(s.daily.size > 0)
-  // A day on, the hourly prune forgets which source deposited where.
+  // A day on, the daily-cap buckets go; who deposited what is kept with each
+  // entry for its 30 days (H4).
   s.clock.offset += DAY + 1000
+  s.prune()
+  assert.equal(s.daily.size, 0, 'no daily-cap bucket outlives its day')
+  assert.ok(s.recent.size > 0)
+  // Thirty days on, the hourly prune forgets which source deposited where.
+  s.clock.offset += 29 * DAY
   s.prune()
   assert.equal(s.recent.size, 0)
   assert.equal(s.bySource.size, 0)
-  assert.equal(s.daily.size, 0, 'no daily-cap bucket outlives its day')
+  assert.equal(s.sourceBytes.size, 0)
 
   const nonces = new NonceTable({ maxAgeMs: 60000, max: 100 })
   for (let i = 0; i < 1000; i++) nonces.use('k' + i)
