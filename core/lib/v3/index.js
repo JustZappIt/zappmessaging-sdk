@@ -32,7 +32,11 @@ module.exports = {
   ...require('./catch-up'),
   ...require('./group-admin'),
   ...require('./memory-kv'),
-  ...require('./online')
+  ...require('./online'),
+  history: require('./history'),
+  historyMatch: require('./history-match'),
+  HistoryRecovery: require('./history-recovery').HistoryRecovery,
+  fetchListing: require('./history-recovery').fetchListing
 }
 
 // swarm-factory.js (Hyperswarm on a shared HyperDHT) is required directly by
