@@ -53,7 +53,7 @@ const MAX_LIST_BYTES = 128 * 1024
 const SWEEP_YIELD_EVERY = 64
 
 class MailboxError extends Error {
-  /** code: 'invalid' | 'quota' | 'recipient-full' | 'daily' | 'full' */
+  /** code: 'invalid' | 'quota' | 'recipient-full' | 'daily' | 'full' | 'depositLimited' */
   constructor (code, message) {
     super(message)
     this.code = code
@@ -144,12 +144,13 @@ class MailboxStore {
    * @param {string} tag hex
    * @param {Buffer} box
    * @param {string|null} source
+   * @param {() => boolean} [admit] a shared limit, charged for new boxes only
    * @returns {{ id: string, duplicate: boolean }}
    */
-  putV3 (tag, box, source = null) {
+  putV3 (tag, box, source = null, admit = null) {
     const key = this._key('v3', tag)
     const record = { id: this._id('v3', tag, box), box: box.toString('base64'), n: box.byteLength, createdAt: this.now() }
-    const duplicate = this._deposit(key, record, box.byteLength, source, this.config.maxBytesPerRecipientV3, null)
+    const duplicate = this._deposit(key, record, box.byteLength, source, this.config.maxBytesPerRecipientV3, null, admit)
     return { id: record.id, duplicate }
   }
 
@@ -166,9 +167,12 @@ class MailboxStore {
   // ── shared ───────────────────────────────────────────────────────────────
 
   /** @returns {boolean} true when the record was already there (a retry) */
-  _deposit (key, record, bytes, source, maxBytes, sender) {
+  _deposit (key, record, bytes, source, maxBytes, sender, admit = null) {
     let { entries, gone } = this._read(key)
     if (entries.some(e => e.id === record.id) || gone.some(g => g.id === record.id)) return true
+    // After the retry check: a box sent again, by its sender or by anyone
+    // who saw it, costs no new work, so it must not spend a shared limit.
+    if (admit && !admit()) throw new MailboxError('depositLimited', 'invite mailbox rate limited')
 
     if (sender && entries.filter(e => e.sender === sender).length >= this.config.maxPerSender) {
       throw new MailboxError('quota', 'invite mailbox sender quota exceeded')
@@ -409,12 +413,18 @@ class MailboxStore {
     else this.charges.delete(key)
   }
 
-  /** Disk charges from file sizes alone; contents are read by the sweep. */
+  /** Disk charges from file sizes alone; contents are read by the sweep. Leftover temporary files go. */
   _scan () {
     for (const [kind, dir] of [['v1', this.directory], ['v3', path.join(this.directory, 'v3')]]) {
       let names = []
       try { names = fs.readdirSync(dir) } catch (_) {}
       for (const name of names) {
+        // A write cut short leaves its temporary file; nothing reads it, so
+        // no sweep would ever age it out (b3).
+        if (/^[0-9a-f]{64}\.json\.tmp$/.test(name)) {
+          try { fs.unlinkSync(path.join(dir, name)) } catch (_) {}
+          continue
+        }
         if (!/^[0-9a-f]{64}\.json$/.test(name)) continue
         try {
           this._setCharge(kind + '/' + name.slice(0, 64), charge(fs.statSync(path.join(dir, name)).size))

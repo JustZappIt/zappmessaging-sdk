@@ -164,3 +164,18 @@ test('v2 phones are unchanged with the API attached: mirroring and offline deliv
   const record = await bp.blindPeer.db.getCoreRecord(dm.key)
   assert.ok(b4a.equals(record.referrer, m.publicKey))
 })
+
+test('SR (b3): before the v2 sweep starts, arrival times older than 30 days are merged, not kept as a timeline', async t => {
+  const { bp, dm } = await deployedOver(t, { sweepAfter: 90 * DAY })
+  const key = hex(dm.key)
+  const t0 = bp.clock.now()
+  // Hourly growth, as a busy DM leaves it.
+  await bp.api.state.put('a', key, { cp: [[1, t0], [2, t0 + 3600000], [3, t0 + 7200000]] })
+  bp.clock.offset += 29 * DAY
+  await bp.api.sweep()
+  assert.equal((await bp.api.state.get('a', key)).cp.length, 3, 'younger than 30 days: kept as they are')
+  bp.clock.offset += 2 * DAY
+  await bp.api.sweep()
+  assert.deepEqual((await bp.api.state.get('a', key)).cp, [[3, t0 + 7200000]])
+  assert.deepEqual((await blocksHeld(bp.blindPeer, dm)).held, [0, 1, 2], 'nothing swept before the start')
+})

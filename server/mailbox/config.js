@@ -21,8 +21,16 @@ const DEFAULTS = Object.freeze({
   corsOrigins: Object.freeze(['https://app.justzappit.xyz']),
   maxConnections: 256,
   requestTimeoutMs: 30 * 1000,
-  // One aggregate ceiling over every HTTP request, as before M7.
+  // One aggregate ceiling over the phones' v1 HTTP requests, as before M7.
   maxHttpRequestsPerMinute: 600,
+  // The web's v3 routes: an overload guard over every request before it is
+  // checked. Every web user shares the Nym exits, so a ceiling near honest
+  // load would let one client 429 everyone (SR). Fairness is below.
+  maxV3RequestsPerMinute: 12000,
+  // v3 deposits, charged after the proof of work and only for a new box:
+  // each writes a file.
+  // Signed reads keep their per-identity limit only.
+  v3DepositsPerMinute: 600,
   // The address a request came from, as the TLS terminator reports it. Used
   // only in memory, salted and hashed, to rank depositors for eviction;
   // never stored, never logged. '' = the socket's own address.
@@ -82,6 +90,8 @@ function fromEnv (env = process.env) {
     corsOrigins: list(env.INVITE_MAILBOX_CORS_ORIGINS, DEFAULTS.corsOrigins),
     sourceHeader: env.INVITE_MAILBOX_SOURCE_HEADER !== undefined ? env.INVITE_MAILBOX_SOURCE_HEADER.toLowerCase() : DEFAULTS.sourceHeader,
     maxHttpRequestsPerMinute: integer(env.INVITE_MAILBOX_MAX_RPM, DEFAULTS.maxHttpRequestsPerMinute),
+    maxV3RequestsPerMinute: integer(env.INVITE_MAILBOX_V3_MAX_RPM, DEFAULTS.maxV3RequestsPerMinute),
+    v3DepositsPerMinute: integer(env.INVITE_MAILBOX_V3_DEPOSITS_RPM, DEFAULTS.v3DepositsPerMinute),
     maxBytesPerRecipient: bytes(env.INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipient),
     maxBytesPerRecipientV3: bytes(env.INVITE_MAILBOX_V3_MAX_BYTES_PER_RECIPIENT, DEFAULTS.maxBytesPerRecipientV3),
     dailyDepositsPerRecipient: integer(env.INVITE_MAILBOX_DAILY_DEPOSITS, DEFAULTS.dailyDepositsPerRecipient),

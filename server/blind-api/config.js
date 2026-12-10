@@ -44,7 +44,16 @@ const DEFAULTS = Object.freeze({
   // so an exit's address here would only raise the cap for raw UDP tunnelled
   // through a Nym IP-router exit.
   hostCaps: Object.freeze({}),
-  maxRequestsPerMinute: 1200,
+  // A guard against overload only, over every request before it is checked.
+  // Every web user shares the Nym exits and the relay, so a ceiling near
+  // honest load would let one client 429 everyone (SR): the fairness limits
+  // are below, charged only once a request has proved something.
+  maxRequestsPerMinute: 12000,
+  // Holds for core keys the API has no record or stub of, charged after the
+  // writer's signature and proof of work. Releases of such cores (no proof
+  // of work) have their own bucket at this rate. Renewals and acks of cores
+  // already held never touch either.
+  newCoresPerMinute: 1200,
   holdsPerCorePerMinute: 20,
   acksPerTokenPerMinute: 10,
   acksPerCorePerMinute: 120,
@@ -54,12 +63,12 @@ const DEFAULTS = Object.freeze({
   // The signed history listing (M9). A full listing is two pages; W7 may
   // send each up to three times. The nonce table outlives any flood the
   // aggregate limit lets through while a nonce is remembered, two 5-minute
-  // windows (1,200 × 10 < 20,000).
+  // windows (12,000 × 10 < 125,000).
   historyPerIdentityPerMinute: 10,
   historyMaxCores: 200,
   historyPageSize: 100,
   historyScanLimit: 1000,
-  historyMaxNonces: 20000,
+  historyMaxNonces: 125000,
   metricsIntervalMs: 60 * 60 * 1000
 })
 
@@ -118,6 +127,7 @@ function fromEnv (env = process.env) {
     hostCaps: hostCaps(env.BLIND_API_HOST_CAPS),
     maxHeldCores: integer(env.BLIND_API_MAX_HELD_CORES, DEFAULTS.maxHeldCores),
     maxRequestsPerMinute: integer(env.BLIND_API_MAX_RPM, DEFAULTS.maxRequestsPerMinute),
+    newCoresPerMinute: integer(env.BLIND_API_NEW_CORES_RPM, DEFAULTS.newCoresPerMinute),
     historyPerIdentityPerMinute: integer(env.BLIND_API_HISTORY_RPM, DEFAULTS.historyPerIdentityPerMinute),
     sweepIntervalMs: integer(env.BLIND_API_SWEEP_INTERVAL_MS, DEFAULTS.sweepIntervalMs)
   }
@@ -131,7 +141,7 @@ function resolve (opts = {}) {
   if (!Array.isArray(out.corsOrigins)) throw new Error('blind api: corsOrigins must be a list')
   if (out.powBits > 32) throw new Error('blind api: powBits above 32')
   if (!(out.capMs > 0)) throw new Error('blind api: capMs must be positive')
-  for (const key of ['historyPerIdentityPerMinute', 'historyMaxCores', 'historyPageSize', 'historyScanLimit', 'historyMaxNonces']) {
+  for (const key of ['newCoresPerMinute', 'historyPerIdentityPerMinute', 'historyMaxCores', 'historyPageSize', 'historyScanLimit', 'historyMaxNonces']) {
     if (!Number.isSafeInteger(out[key]) || out[key] < 1) throw new Error('blind api: ' + key + ' must be a positive integer')
   }
   return out

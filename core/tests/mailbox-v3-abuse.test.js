@@ -159,7 +159,7 @@ test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
 })
 
 test('M7 the web routes have their own aggregate limit, so a web flood can\'t 429 the phones', async t => {
-  const env = await startMailbox(t, { config: { maxHttpRequestsPerMinute: 3 } })
+  const env = await startMailbox(t, { config: { maxHttpRequestsPerMinute: 3, maxV3RequestsPerMinute: 3 } })
   for (let i = 0; i < 3; i++) assert.equal((await env.post('/v3/list', {})).status, 400)
   assert.equal((await env.post('/v3/list', {})).status, 429)
   assert.equal((await env.post('/put', {})).status, 400, 'a phone is still answered')
@@ -334,4 +334,62 @@ test('M7 logs and disk carry no address, recipient, identity or body', async t =
   const files = fs.readdirSync(path.join(env.dir, 'v3')).map(f => fs.readFileSync(path.join(env.dir, 'v3', f), 'utf8')).join('')
   assert.ok(!files.includes(ip) && !files.includes('source'), 'nothing about the depositor is written')
   assert.ok(!files.includes(b4a.toString(alice.publicKey, 'hex')) && !files.includes(b4a.toString(bob.publicKey, 'hex')))
+})
+
+test('SR: a flood of junk can\'t 429 the web\'s deposits and reads; deposits share a limit charged after the work', async t => {
+  const env = await startMailbox(t, { config: { v3DepositsPerMinute: 3 } })
+  const alice = hcrypto.keyPair()
+  const bob = hcrypto.keyPair()
+  const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+  const deposit = async (bits = 4) => {
+    const sealed = mb.sealEnvelope(alice, bob.publicKey, { t: 'dm', n: hcrypto.randomBytes(8).toString('hex') })
+    return env.post('/v3/put', { v: 3, to, box: sealed.toString('base64'), pow: await pow.stampDeposit(sealed, to, { bits }) })
+  }
+  // One client, 700 junk requests: more than the old 600 a minute.
+  for (let i = 0; i < 14; i++) await Promise.all(Array.from({ length: 50 }, () => env.post('/v3/list', {})))
+  assert.equal((await deposit()).status, 200)
+  const list = await env.post('/v3/list', mb.createAuthRequest(bob, 'list'))
+  assert.equal(list.status, 200)
+  // Unstamped deposits don't spend the deposit limit; stamped ones do.
+  for (let i = 0; i < 4; i++) assert.equal((await deposit(0)).status, 403)
+  assert.deepEqual([(await deposit()).status, (await deposit()).status, (await deposit()).status], [200, 200, 429])
+  assert.equal((await env.post('/v3/list', mb.createAuthRequest(bob, 'list'))).status, 200, 'reads are not charged')
+})
+
+test('SR: one stamped deposit sent again and again can\'t spend the deposit limit', async t => {
+  const env = await startMailbox(t, { config: { v3DepositsPerMinute: 3 } })
+  const bob = hcrypto.keyPair()
+  const to = b4a.toString(kdf.mailboxRecipientTag(bob.publicKey), 'hex')
+  const body = async () => {
+    const sealed = mb.sealEnvelope(hcrypto.keyPair(), bob.publicKey, { t: 'dm', n: hcrypto.randomBytes(8).toString('hex') })
+    return { v: 3, to, box: sealed.toString('base64'), pow: await pow.stampDeposit(sealed, to, { bits: 4 }) }
+  }
+  // The stamp binds the box, not the time: one proof of work, replayed.
+  const replayed = await body()
+  const first = await env.post('/v3/put', replayed)
+  for (let i = 0; i < 5; i++) {
+    const again = await env.post('/v3/put', replayed)
+    assert.equal(again.status, 200)
+    assert.equal(again.json.id, first.json.id, 'answered as a retry')
+  }
+  assert.deepEqual([(await env.post('/v3/put', await body())).status, (await env.post('/v3/put', await body())).status], [200, 200])
+  assert.equal((await env.post('/v3/put', await body())).status, 429, 'new boxes still share the limit')
+})
+
+test('SR: the nonce table outlives what the HTTP limits let through', () => {
+  const { nonceTableSize } = require('../../server/invite-mailbox')
+  const { resolve } = require('../../server/mailbox/config')
+  assert.ok(nonceTableSize(resolve({}), 10 * 60 * 1000) >= 10 * (600 + 12000))
+  assert.ok(nonceTableSize(resolve({ maxV3RequestsPerMinute: 60000 }), 10 * 60 * 1000) >= 10 * 60600)
+})
+
+test('SR (b3): a write cut short leaves no file that outlives the 30 days', async t => {
+  const s = store(t)
+  const a = tag()
+  s.putV3(a, box(), 'x')
+  const leftovers = [path.join(s.directory, 'v3', a + '.json.tmp'), path.join(s.directory, tag() + '.json.tmp')]
+  for (const f of leftovers) fs.writeFileSync(f, JSON.stringify([{ id: 'x', box: 'AAAA', n: 3, createdAt: 0 }]))
+  const again = new MailboxStore({ directory: s.directory })
+  for (const f of leftovers) assert.equal(fs.existsSync(f), false, path.basename(f))
+  assert.equal(again.listV3(a, 1 << 20).entries.length, 1, 'the real file stays')
 })

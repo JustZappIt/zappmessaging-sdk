@@ -148,14 +148,35 @@ class Retention {
   }
 
   async _dropOrphans () {
-    for await (const [hex] of this.state.scan('a')) {
+    const cutoff = this.now() - this.config.capMs
+    for await (const [hex, entry] of this.state.scan('a')) {
       if (this.closed) return
       if (this.holds.held.has(hex)) continue
-      if (await this.blindPeer.db.getCoreRecord(b4a.from(hex, 'hex'))) continue
+      if (await this.blindPeer.db.getCoreRecord(b4a.from(hex, 'hex'))) {
+        if (oldCheckpoints(entry, cutoff) > 1) await this.mutex.run(hex, () => this._coarsen(hex, cutoff))
+        continue
+      }
       await this.mutex.run(hex, async () => {
         if (!this.holds.held.has(hex)) await this.state.del('a', hex)
       })
     }
+  }
+
+  /**
+   * Merge a v2 core's checkpoints older than the cap into one. Before the v2
+   * sweep starts they would otherwise stay, an hourly record of when each
+   * core (and so each referrer's DM) grew, kept past 30 days (b3). Aging
+   * can't tell the difference: every cutoff it will use is newer than these.
+   */
+  async _coarsen (hex, cutoff) {
+    if (this.holds.held.has(hex)) return
+    const entry = await this.state.get('a', hex)
+    if (!entry || !valid(entry.cp) || oldCheckpoints(entry, cutoff) < 2) return
+    const n = oldCheckpoints(entry, cutoff)
+    const merged = [Math.max(...entry.cp.slice(0, n).map(cp => cp[0])), entry.cp[n - 1][1]]
+    entry.cp.splice(0, n, merged)
+    await this.state.put('a', hex, entry)
+    this.metrics.inc('v2Coarsened')
   }
 
   async close () {
@@ -163,6 +184,14 @@ class Retention {
     if (this.timer) clearInterval(this.timer)
     if (this.running) await this.running.catch(() => {})
   }
+}
+
+/** How many leading checkpoints are at or before `cutoff`. */
+function oldCheckpoints (entry, cutoff) {
+  if (!entry || !valid(entry.cp)) return 0
+  let n = 0
+  while (n < entry.cp.length && entry.cp[n][1] <= cutoff) n++
+  return n
 }
 
 module.exports = { Retention }
