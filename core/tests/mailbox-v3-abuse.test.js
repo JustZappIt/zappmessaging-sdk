@@ -44,7 +44,7 @@ const count = (s, t) => s.listV3(t, 1 << 20).entries.length
 
 test('M7 (g) flood: a source spraying many recipients never evicts others\' mail; it fills only what it can push itself out of', async t => {
   // Room for 30 one-block files.
-  const s = store(t, { diskBudgetBytes: 30 * BLOCK })
+  const s = store(t, { v3DiskBudgetBytes: 30 * BLOCK })
   const victims = []
   for (let i = 0; i < 5; i++) {
     const v = tag()
@@ -80,7 +80,7 @@ test('M7 (g) flood: a source spraying many recipients never evicts others\' mail
 })
 
 test('H4 restart: what was stored before a restart ranks by day, so a flood present at the restart goes first and an earlier day\'s mail stays', async t => {
-  const s = store(t, { diskBudgetBytes: 8 * BLOCK })
+  const s = store(t, { v3DiskBudgetBytes: 8 * BLOCK })
   const friend = tag()
   s.putV3(friend, box(), 'friend')
   const flood = []
@@ -96,7 +96,7 @@ test('H4 restart: what was stored before a restart ranks by day, so a flood pres
   fs.utimesSync(file(friend), ago(3 * DAY), ago(3 * DAY))
   flood.forEach((to, i) => fs.utimesSync(file(to), ago(DAY - i * 1000), ago(DAY - i * 1000)))
 
-  const again = new MailboxStore({ directory: s.directory, diskBudgetBytes: 8 * BLOCK })
+  const again = new MailboxStore({ directory: s.directory, v3DiskBudgetBytes: 8 * BLOCK })
   assert.equal(again.total, 8 * BLOCK, 'the disk charge is rebuilt from file sizes')
   for (let i = 0; i < 6; i++) again.putV3(tag(), box(), 'newcomer-' + i)
   assert.deepEqual(flood.map(to => count(again, to)), [1, 0, 0, 0, 0, 0, 0], 'the flood\'s day goes, newest first')
@@ -126,7 +126,7 @@ test('H4 restart: entries from before a restart are evicted for the disk only, n
 })
 
 test('M7 (g), owner decision on H4: an entry older than 24 h stays evictable by a smaller depositor, even after the hourly prune', async t => {
-  const s = store(t, { diskBudgetBytes: 2 * BLOCK })
+  const s = store(t, { v3DiskBudgetBytes: 2 * BLOCK })
   const old = tag()
   s.putV3(old, box(1000), 'flooder')
   s.clock.offset += DAY + 1000
@@ -149,7 +149,7 @@ test('M7 (g), owner decision on H4: an entry older than 24 h stays evictable by 
 
 test('H4: a 25-hour-old and a 29-day-old flood are evictable by a smaller depositor', async t => {
   for (const age of [25 * 60 * 60 * 1000, 29 * DAY]) {
-    const s = store(t, { diskBudgetBytes: 10 * BLOCK })
+    const s = store(t, { v3DiskBudgetBytes: 10 * BLOCK })
     const friend = tag()
     s.putV3(friend, box(), 'friend')
     const flood = []
@@ -199,6 +199,47 @@ test('H4: the depositor bookkeeping is bounded; a flood that fills it is evicted
   assert.equal(count(s, friend), 1)
   assert.ok(s.recent.size <= 10)
   assert.ok(s.sourceBytes.size <= 10)
+})
+
+test('SR follow-up: phones\' v1 mail and the web\'s v3 mail have their own disk budgets; a v1 flood can\'t evict web invites', async t => {
+  // diskBudgetBytes is the single budget of earlier builds, here the sum.
+  const s = store(t, { diskBudgetBytes: 8 * BLOCK, v1DiskBudgetBytes: 4 * BLOCK, v3DiskBudgetBytes: 4 * BLOCK })
+  const v1Put = (into, source) => {
+    const to = b4a.toString(hcrypto.keyPair().publicKey, 'hex')
+    into.put(to, phone.encryptInvite({ type: 'direct_invite' }, hcrypto.keyPair(), to), null, source)
+    return to
+  }
+  // Web invites all arrive from one Nym exit: the largest source.
+  const web = []
+  for (let i = 0; i < 3; i++) {
+    const to = tag()
+    s.putV3(to, box(1000), 'nym-exit')
+    web.push(to)
+  }
+  // A v1 flood from many small sources fills the phones' share, then can
+  // only be refused: no v1 source is larger, and the web's is out of reach.
+  for (let i = 0; i < 4; i++) v1Put(s, 'phone-' + i)
+  for (let i = 4; i < 8; i++) assert.throws(() => v1Put(s, 'phone-' + i), /is full/)
+  for (const to of web) assert.equal(count(s, to), 1, 'every web invite stays')
+  assert.equal(s.stats().evicted, 0)
+  // The web's share still has room for the next web invite.
+  const next = tag()
+  s.putV3(next, box(1000), 'nym-exit')
+  assert.equal(count(s, next), 1)
+  assert.deepEqual([s.stats().diskBytesV1, s.stats().diskBytesV3], [4 * BLOCK, 4 * BLOCK])
+  // And a v3 flood under pressure evicts within the web's share only.
+  s.putV3(tag(), box(), 'newcomer')
+  assert.equal(s.stats().evicted, 1)
+  assert.equal(count(s, next), 0, 'the largest web source\'s newest entry made room')
+  assert.equal(s.stats().diskBytesV1, 4 * BLOCK)
+
+  // The depositor bookkeeping is split the same way.
+  const few = store(t, { maxRecent: 3 })
+  for (let i = 0; i < 3; i++) v1Put(few, 'phone-' + i)
+  assert.throws(() => v1Put(few, 'phone-3'), /is full/)
+  const invite = tag()
+  few.putV3(invite, box(1000), 'nym-exit')
+  assert.equal(count(few, invite), 1, 'a v1 flood of the bookkeeping doesn\'t refuse the web')
 })
 
 test('M7 (g) a full mailbox refuses and pushes nothing out: a few addresses can\'t delete a pending invite', async t => {

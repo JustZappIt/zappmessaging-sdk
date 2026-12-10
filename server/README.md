@@ -50,7 +50,8 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `INVITE_MAILBOX_MAX_BYTES_PER_RECIPIENT` | `262144` | Byte budget per v1 (phone) mailbox |
 | `INVITE_MAILBOX_V3_MAX_BYTES_PER_RECIPIENT` | `1048576` | Byte budget per v3 mailbox: ten full 96 KiB group invites |
 | `INVITE_MAILBOX_DAILY_DEPOSITS` | `50` | Deposits one source may make to one mailbox per day |
-| `INVITE_MAILBOX_DISK_BUDGET` | `1gb` | The whole store, v1 and v3, in 4 KiB blocks per file (replaces the old 10,000-entry ceiling) |
+| `INVITE_MAILBOX_V1_DISK_BUDGET` | `250mb` | The phones' v1 share of the store, in 4 KiB blocks per file; v1 mail is evicted only within it (with the next, replaces the old 10,000-entry ceiling and the single `INVITE_MAILBOX_DISK_BUDGET`) |
+| `INVITE_MAILBOX_V3_DISK_BUDGET` | `750mb` | The web's v3 share, the same way: a v1 flood can't evict web invites, nor a v3 flood phones' |
 | `INVITE_MAILBOX_POW_BITS` | `19` | Proof-of-work zero bits per 32 KiB of a v3 deposit; the web client stamps at 19, so raise both together |
 | `INVITE_MAILBOX_CORS_ORIGINS` | `https://app.justzappit.xyz` | Browser origins allowed on the v3 routes |
 | `INVITE_MAILBOX_SOURCE_HEADER` | `x-forwarded-for` | Header carrying the client address from the TLS terminator (last value used); empty = the socket address. Hashed in memory only, to rank depositors for eviction |
@@ -160,19 +161,20 @@ doesn't learn the sender), up to 96 KiB, the size of a full group's invite, and
 each costs proof of work bound to the recipient and the bytes. Per mailbox,
 entries, bytes and deposits per source per day are capped; a mailbox at its cap
 refuses new deposits and never drops what it holds (a handful of addresses
-could otherwise rank a person's real invites out of their mailbox). The whole
-store has a disk budget: under pressure it drops the newest entries of the
-largest depositors (the bytes each source still has stored, all deposited in
-the last 30 days), down to the size of the one depositing and never from a
-smaller one, and a depositor larger than everyone left is refused. A flood
+could otherwise rank a person's real invites out of their mailbox). The phones'
+v1 mail and the web's v3 mail each have a disk budget: under pressure each
+drops, within its own share only, the newest entries of the largest depositors
+(the bytes each source still has stored, all deposited in the last 30 days),
+down to the size of the one depositing and never from a smaller one, and a
+depositor larger than everyone left is refused. A flood
 therefore stays evictable for its whole 30 days. A source is the client
 address (an IPv6 address counts per /64), salted and hashed, and kept in memory
 only, beside each of its entries, until the entry is acked, evicted or 30 days
 old. IPv6 sources are ranked by their /48, so a flood spread thin over many
 /64s still ranks as the one large source it is; daily caps stay per /64. At
-most 100,000 entries are tracked (40 to 65 MB); when that is full, a deposit
-makes room the same way or is refused. Nothing about a depositor is
-written to disk. The salt is random per process, so a restart forgets every
+most 50,000 v1 and 50,000 v3 entries are tracked (40 to 65 MB); when that is
+full, a deposit makes room the same way or is refused. Nothing about a
+depositor is written to disk. The salt is random per process, so a restart forgets every
 source. Entries stored before it are then ranked by the day their file was
 last written (the file's own modification time): each day counts as one
 source, by its files' disk charge, newest file first, and only when the disk

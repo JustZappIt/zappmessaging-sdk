@@ -15,9 +15,12 @@
  *
  * Limits:
  * - per mailbox: entries, bytes, and deposits per day per source;
- * - the whole store: a disk budget, charged per file in 4 KiB blocks (what
- *   the filesystem takes anyway). It replaces the old 10,000-entry ceiling.
- *   Under pressure it evicts the newest entries of the largest depositors
+ * - the whole store: disk budgets, charged per file in 4 KiB blocks (what
+ *   the filesystem takes anyway). They replace the old 10,000-entry ceiling.
+ *   v1 and v3 each have their own share and evict only within it: every web
+ *   deposit arrives from a few Nym exits, the largest sources, so on one
+ *   shared budget a free v1 flood would push out web invites first.
+ *   Under pressure each evicts the newest entries of the largest depositors
  *   (bytes of their entries still held, all deposited in the last 30 days),
  *   and only of sources larger than the one depositing: a flood stays
  *   evictable by every smaller depositor for its whole life, and never
@@ -34,9 +37,9 @@
  * /64: a flood spread thin over many /64s is still one large source. It is
  * kept in memory only, beside each entry, for the entry's life (30 days, or
  * until it is acked or evicted); nothing about a depositor is written to
- * disk. The bookkeeping is bounded (`maxRecent` entries): when it is full, a
- * deposit makes room the same way as for the disk, from larger sources, or
- * is refused. A restart
+ * disk. The bookkeeping is bounded (`maxRecent` entries of each kind): when
+ * it is full, a deposit makes room the same way as for the disk, from larger
+ * sources of its kind, or is refused. A restart
  * forgets it all, and the salt with it. Entries stored before the restart
  * are then ranked by the day their file was last written (its mtime, which
  * the filesystem keeps anyway): each day counts as one source of its files'
@@ -58,9 +61,10 @@ const v1 = require('./v1')
 
 const HEX64 = /^[0-9a-f]{64}$/
 const BLOCK = 4096
-// Entries whose depositor is tracked, at most: 40 to 65 MB of bookkeeping
-// (measured: 390 bytes an entry from 50 sources, 640 from all distinct).
-const MAX_RECENT = 100000
+// Entries whose depositor is tracked, at most, for v1 and for v3 each: 40 to
+// 65 MB of bookkeeping in all (measured: 390 bytes an entry from 50 sources,
+// 640 from all distinct).
+const MAX_RECENT = 50000
 const MAX_EVICTIONS = 512
 // The phones' client refuses a listing over 256 KB; v1 pages stay at half.
 const MAX_LIST_BYTES = 128 * 1024
@@ -122,10 +126,13 @@ class MailboxStore {
     this.sourceBytes = new Map()
     this.charges = new Map()
     this.total = 0
+    // Per kind: disk charged, and entries in the bookkeeping.
+    this.used = { v1: 0, v3: 0 }
+    this.recentCount = { v1: 0, v3: 0 }
     this.evicted = 0
-    // Entries stored before this process started: per file, its day and the
-    // charge it still counts; per day, that charge and its files, oldest
-    // first. Only ever shrinks.
+    // Entries stored before this process started: per file, its day (kind
+    // and day, 'v3|20433') and the charge it still counts; per day, that
+    // charge and its files, oldest first. Only ever shrinks.
     this.bootAt = this.now()
     this.restartFiles = new Map()
     this.restartBytes = new Map()
@@ -197,8 +204,9 @@ class MailboxStore {
   /** @returns {boolean} true when the record was already there (a retry) */
   _deposit (key, record, bytes, source, maxBytes, sender, admit = null) {
     const from = depositor(source)
-    // Ranked by group, capped per source.
-    const rank = from && from.group
+    const kind = key.slice(0, 2)
+    // Ranked by group within its kind, capped per source.
+    const rank = from && kind + '|' + from.group
     let { entries, gone } = this._read(key)
     if (entries.some(e => e.id === record.id) || gone.some(g => g.id === record.id)) return true
     // After the retry check: a box sent again, by its sender or by anyone
@@ -222,13 +230,13 @@ class MailboxStore {
 
     const disk = () => {
       const size = Buffer.byteLength(JSON.stringify(entries.concat(gone, record)))
-      return this.total + charge(size) - (this.charges.get(key) || 0) > this.config.diskBudgetBytes
+      return this.used[kind] + charge(size) - (this.charges.get(key) || 0) > this._budget(kind)
     }
     // A full bookkeeping is pressure too: dropping the oldest of it would
     // make those entries unevictable, which is what a flood wants.
-    const over = () => (rank !== null && this.recent.size >= this.maxRecent) || disk()
+    const over = () => (rank !== null && this.recentCount[kind] >= this.maxRecent) || disk()
     if (over()) {
-      this._makeRoom(over, disk, bytes, rank, evictedFrom => {
+      this._makeRoom(kind, over, disk, bytes, rank, evictedFrom => {
         if (evictedFrom === key) ({ entries, gone } = this._read(key))
       })
       if (over()) throw new MailboxError('full', 'invite mailbox is full')
@@ -277,18 +285,20 @@ class MailboxStore {
   /**
    * Pressure: evict the newest entries of the largest depositors, largest
    * first, but only sources holding more than `source` does (counting this
-   * deposit). A source here is a group (an IPv6 /48). Each day of entries stored before the restart ranks as one
+   * deposit), and of its kind (v1 or v3). A source here is a group (an
+   * IPv6 /48). Each day of entries stored before the restart ranks as one
    * source, for the disk only (`disk()`).
    */
-  _makeRoom (over, disk, bytes, source, onEvict) {
+  _makeRoom (kind, over, disk, bytes, source, onEvict) {
     const mine = (source !== null ? this.sourceBytes.get(source) || 0 : 0) + bytes
+    const ofKind = k => k.startsWith(kind + '|')
     const ranked = []
     for (const [top, held] of this.sourceBytes) {
-      if (top === source || held <= mine) continue
+      if (top === source || held <= mine || !ofKind(top)) continue
       ranked.push({ held, size: () => this.sourceBytes.get(top) || 0, next: () => this._evictNewest(top) })
     }
     for (const [day, held] of this.restartBytes) {
-      if (held <= mine) continue
+      if (held <= mine || !ofKind(day)) continue
       ranked.push({ held, disk: true, size: () => this.restartBytes.get(day) || 0, next: () => this._evictRestart(day) })
     }
     ranked.sort((a, b) => b.held - a.held)
@@ -377,18 +387,20 @@ class MailboxStore {
 
   _remember (id, key, source, bytes) {
     this.recent.set(id, { key, source, bytes, at: this.now() })
+    this.recentCount[key.slice(0, 2)]++
     this.sourceBytes.set(source, (this.sourceBytes.get(source) || 0) + bytes)
     let stack = this.bySource.get(source)
     if (!stack) this.bySource.set(source, (stack = []))
     stack.push(id)
     // A safety net: _deposit makes room before the bookkeeping is full.
-    while (this.recent.size > this.maxRecent) this._forget(this.recent.keys().next().value)
+    while (this.recent.size > 2 * this.maxRecent) this._forget(this.recent.keys().next().value)
   }
 
   _forget (id) {
     const r = this.recent.get(id)
     if (!r) return
     this.recent.delete(id)
+    this.recentCount[r.key.slice(0, 2)]--
     const left = (this.sourceBytes.get(r.source) || 0) - r.bytes
     if (left > 0) this.sourceBytes.set(r.source, left)
     else this.sourceBytes.delete(r.source)
@@ -444,7 +456,18 @@ class MailboxStore {
 
   /** Entries and bytes, for the aggregate metrics line. */
   stats () {
-    return { files: this.charges.size, diskBytes: this.total, recent: this.recent.size, evicted: this.evicted }
+    return {
+      files: this.charges.size,
+      diskBytes: this.total,
+      diskBytesV1: this.used.v1,
+      diskBytesV3: this.used.v3,
+      recent: this.recent.size,
+      evicted: this.evicted
+    }
+  }
+
+  _budget (kind) {
+    return kind === 'v1' ? this.config.v1DiskBudgetBytes : this.config.v3DiskBudgetBytes
   }
 
   // ── files ────────────────────────────────────────────────────────────────
@@ -523,6 +546,7 @@ class MailboxStore {
       if (value === 0) this._unindex(key)
     }
     this.total += value - was
+    this.used[key.slice(0, 2)] += value - was
     if (value > 0) this.charges.set(key, value)
     else this.charges.delete(key)
   }
@@ -556,7 +580,7 @@ class MailboxStore {
     for (const { key, at } of found) {
       const bytes = this.charges.get(key)
       if (!bytes) continue
-      const day = Math.floor(at / DAY)
+      const day = key.slice(0, 2) + '|' + Math.floor(at / DAY)
       this.restartFiles.set(key, { day, bytes })
       this.restartBytes.set(day, (this.restartBytes.get(day) || 0) + bytes)
       if (!this.restartKeys.has(day)) this.restartKeys.set(day, [])

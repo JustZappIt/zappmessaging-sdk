@@ -101,7 +101,7 @@ test('recipient and global ceilings are enforced', () => {
   assert.throws(() => mailbox.put(recipient.hex, envelopeFor(identity(), recipient), null),
     /recipient is full/)
 
-  const capped = store({ diskBudgetBytes: 4096 })
+  const capped = store({ v1DiskBudgetBytes: 4096 })
   const first = identity()
   capped.put(first.hex, envelopeFor(identity(), first), null)
   const second = identity()
@@ -245,7 +245,7 @@ test('the public HTTP endpoint is rate limited in aggregate', async () => {
 // expired entries counted against the global ceiling. Once it filled, every
 // deposit for every recipient failed until the process restarted.
 test('expired entries release the global quota', () => {
-  const mailbox = store({ diskBudgetBytes: 4096 })
+  const mailbox = store({ v1DiskBudgetBytes: 4096 })
   const first = identity()
   mailbox.put(first.hex, envelopeFor(identity(), first), null)
 

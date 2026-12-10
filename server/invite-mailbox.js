@@ -4,7 +4,8 @@
  * The invite mailbox: first contact for someone you share no conversation
  * with yet (v4 plan D1, b3, g, h; PR M7 "Mailbox v3").
  *
- * Two generations share one store and one disk budget (mailbox/store.js):
+ * Two generations share one store, each with its own disk budget
+ * (mailbox/store.js):
  * - v1, the shipped phones': signed envelopes filed under the identity key,
  *   over Protomux on the blind peer's Noise connections (the connection key
  *   is the identity) or over HTTPS with signed reads. Unchanged on the wire.
@@ -15,7 +16,7 @@
  * deposited, so a retry stores nothing new, even after an ack); an ack
  * deletes; a daily sweep removes everything 30 days after deposit; per
  * recipient, entries, bytes and deposits per source per day are capped; the
- * store as a whole has a disk budget instead of the old entry ceiling.
+ * store has a disk budget per generation instead of the old entry ceiling.
  * Logs are one aggregate line an hour and one per sweep: no address,
  * recipient, key or body.
  */
