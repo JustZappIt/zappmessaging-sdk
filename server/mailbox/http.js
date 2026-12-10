@@ -59,7 +59,10 @@ function sourceAddress (address) {
  * @param {() => number} [o.now]
  */
 function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now }) {
-  const allow = aggregateLimiter(config.maxHttpRequestsPerMinute, now)
+  // One ceiling for the phones' routes, as before M7, and one of the same
+  // size for the web's: a flood of web requests must not 429 the phones.
+  const allowV1 = aggregateLimiter(config.maxHttpRequestsPerMinute, now)
+  const allowV3 = aggregateLimiter(config.maxHttpRequestsPerMinute, now)
   const origins = new Set(config.corsOrigins)
   const salt = crypto.randomBytes(32)
 
@@ -115,7 +118,7 @@ function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now
   /** The phones' routes, answered exactly as before M7. */
   async function handleV1 (request, response, route) {
     if (request.method !== 'POST') return send(response, 405, { error: 'method not allowed' })
-    if (!allow()) {
+    if (!allowV1()) {
       metrics.inc('http.limited')
       return send(response, 429, { error: 'rate limited' })
     }
@@ -150,7 +153,7 @@ function createMailboxHttp ({ config, store, v3, nonces, metrics, now = Date.now
       return send(response, 403, { error: 'origin not allowed' }, policy.headers)
     }
     if (request.method !== 'POST') return send(response, 405, { error: 'method not allowed' }, { ...policy.headers, allow: 'POST' })
-    if (!allow()) {
+    if (!allowV3()) {
       metrics.inc('http.limited')
       return send(response, 429, { error: 'rate limited' }, { ...policy.headers, 'retry-after': '60' })
     }

@@ -160,6 +160,13 @@ test('M7 sources: an IPv4 address, or an IPv6 /64', () => {
   assert.equal(sourceAddress('not an address'), 'not an address')
 })
 
+test('M7 the web routes have their own aggregate limit, so a web flood can\'t 429 the phones', async t => {
+  const env = await startMailbox(t, { config: { maxHttpRequestsPerMinute: 3 } })
+  for (let i = 0; i < 3; i++) assert.equal((await env.post('/v3/list', {})).status, 400)
+  assert.equal((await env.post('/v3/list', {})).status, 429)
+  assert.equal((await env.post('/put', {})).status, 400, 'a phone is still answered')
+})
+
 test('M7 (b3) the daily sweep removes entries and dedupe records 30 days after deposit, on disk, unread', async t => {
   const s = store(t)
   const a = tag()
