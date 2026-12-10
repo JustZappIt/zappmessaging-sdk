@@ -335,8 +335,10 @@ class Delivery {
    */
   async _ping (state, members, check = { pinged: [] }) {
     if (typeof this.m.pushPing !== 'function') return
-    const tokens = await this.m.push.tokens(state.id)
+    // Before the await: a look again made from this check (_evaluate) must
+    // share this list. A check from resume() or an older record has none.
     if (!check.pinged) check.pinged = []
+    const tokens = await this.m.push.tokens(state.id)
     const targets = members.filter(r => tokens[r] && !check.pinged.includes(r))
     for (let i = targets.length - 1; i > 0; i--) {
       const j = this.random(i + 1)

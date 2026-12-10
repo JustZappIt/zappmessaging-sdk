@@ -356,3 +356,51 @@ test('delivery: at or below 50 not caught up, every one is pinged for each messa
     assert.equal(new Set(got).size, 29)
   }
 })
+
+test('delivery: a reopened tab never pings more than 50 for a message, through its look again', async () => {
+  // A record left with blocks unsent, its 30 s check already run: resume()
+  // checks it again with a check that has no `pinged` (as one saved before
+  // `pinged` existed). m1 is reached only through a neighbour, so a look
+  // again follows every 5 s; the other 118 are absent.
+  const others = []
+  for (let i = 1; i < 120; i++) others.push('m' + i)
+  const tokens = {}
+  for (const r of others) tokens[r] = b4a.alloc(45, Number(r.slice(1)))
+  const core = 'aa'.repeat(32)
+  const state = { id: 'conv', order: ['me', ...others], members: new Map([['me', { current: { key: core } }]]) }
+  const view = { fallback: false, isOnline: () => false, heldBy: () => 0, reached: r => r === 'm1' }
+  const pinged = []
+  const m = {
+    self: 'me',
+    states: new Map([['conv', state]]),
+    views: new Map([['conv', view]]),
+    sessions: new Map(),
+    sync: { entry: () => null, openWriter: async () => null },
+    push: { tokens: async () => tokens },
+    pushPing: async (e) => { pinged.push(e.member) },
+    emit: () => {}
+  }
+  const kv = new MemoryKV()
+  const need = {}
+  for (const r of others) need[r] = 1
+  await kv.put('v3/delivery-index', [core])
+  await kv.put('v3/delivery/' + core, { conv: 'conv', core, index: 0, epoch: 0, length: 1, need, known: {}, sticky: [], pending: [], registered: false, start: 0, lastSeq: 0, sent: 0, delivered: 0, checks: [], failures: 0, dirty: false })
+  let now = 1e9
+  const noTimer = { setTimeout: () => 0, clearTimeout () {}, setInterval: () => 0, clearInterval () {} }
+  const d = new Delivery({ messenger: m, client: null, kv, now: () => now, timers: noTimer })
+  await d.ready()
+  now += 21 * 1000
+  d.resume()
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  await d._busy.get(core)
+  await settle()
+  assert.equal(pinged.length, MAX_PINGS)
+  for (let k = 0; k < 3; k++) {
+    now += 5 * 1000
+    await d._run(d.records.get(core))
+    await settle()
+  }
+  assert.ok(d.records.get(core).checks.length > 0, 'the look again is still running')
+  assert.equal(pinged.length, MAX_PINGS, 'no more pings for this message from its look again')
+  assert.equal(new Set(pinged).size, MAX_PINGS)
+})
