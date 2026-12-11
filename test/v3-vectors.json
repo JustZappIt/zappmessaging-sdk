@@ -35,6 +35,11 @@
       "name": "Vectors",
       "joinerName": "bob_v3",
       "rename": "renamed"
+    },
+    "media": {
+      "bytes": "ffd8ffc00011080002000303012200021101031101ffd9",
+      "key": "3131313131313131313131313131313131313131313131313131313131313131",
+      "coreSeed": "3232323232323232323232323232323232323232323232323232323232323232"
     }
   },
   "identities": {
@@ -206,6 +211,25 @@
       "t": "group_renamed",
       "ts": 1796817600000,
       "name": "renamed"
+    }
+  },
+  "media": {
+    "conv": "dm_b155bd1621a58d1f537b9a4871569b45",
+    "context": "d802218ec48cb187787859f89710f615cfc14fc14dec820c46a7a52ea99e56ed",
+    "descriptor": {
+      "v": 1,
+      "id": "e827d54dd7fe83331545a814e5886e6f8043f555fca698b2ce1dff469c77e3b0",
+      "mime": "image/jpeg",
+      "size": 23,
+      "width": 3,
+      "height": 2,
+      "key": "3131313131313131313131313131313131313131313131313131313131313131",
+      "core": {
+        "key": "3d08ed4b763e7e7338f749e91090bb1c443fb6b15d50dc61c2404c7160597ed4",
+        "sig": "ce2ad1cf7f18cb3320f78e36d806d701aa77d6c06deb60a53d96f7a94f6b82a3011738d1e48e2ce329a528685305877c6e9cd5ba82b642a33b5004a4526f650b",
+        "signer": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
+        "proof": "7e3377fced5a62f7668b80f48483ca5c30c5b74cdedcd6ccf587c84c76bd4322f78587518eca476eab7449f3025dd233569193039e345c4a47a1e86b1b8ada07"
+      }
     }
   },
   "mailbox": {

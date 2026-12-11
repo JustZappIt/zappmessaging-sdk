@@ -101,3 +101,15 @@ test('the group link vectors parse, open and verify', () => {
   assert.deepEqual(linkWire.openWithdrawal(v.withdrawal), { nonce: v.request.nonce })
   assert.deepEqual(records.validateRecord(v.renamed), v.renamed)
 })
+
+test('the media vector verifies: the bytes are its mediaId, and the binding is Alice\'s, in this DM only', () => {
+  const media = require('../lib/v3/media')
+  const v = vectors.media
+  const photo = b4a.from(vectors.inputs.media.bytes, 'hex')
+  assert.equal(media.mediaIdOf(photo), v.descriptor.id)
+  assert.deepEqual(media.checkImage(photo, { mime: v.descriptor.mime, width: v.descriptor.width, height: v.descriptor.height }), { mime: 'image/jpeg', width: 3, height: 2 })
+  assert.deepEqual(media.verifyDescriptor(v.descriptor, vectors.identities.alice, v.conv), v.descriptor)
+  assert.throws(() => media.verifyDescriptor(v.descriptor, vectors.identities.bob, v.conv), (err) => err.code === 'MEDIA_INVALID')
+  assert.throws(() => media.verifyDescriptor(v.descriptor, vectors.identities.alice, vectors.kdf.groupConversationId), (err) => err.code === 'MEDIA_INVALID')
+})
+
