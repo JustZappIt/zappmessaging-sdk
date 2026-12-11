@@ -7,9 +7,9 @@
  *
  *   await media.send(conversationId, bytes, { mime, width, height, thumb?, body? })
  *       → { ref, mediaId }                 ref: the media core key (hex)
- *   media.status(conversationId, ref)      → MediaStatus (below)
+ *   await media.status(conversationId, ref) → MediaStatus (below)
  *   await media.fetch(conversationId, ref) → { bytes, mediaId, mime, width, height }
- *   media.download(conversationId, ref, { force? })   start or retry now; force: past the budget
+ *   await media.download(conversationId, ref, { force? })  start or retry now; force: past the budget
  *   await media.cancel(conversationId, ref)           before the descriptor went out
  *   media.retry(conversationId, ref)                  a failed send
  *   media.available()                      → { available, reason }
@@ -21,7 +21,8 @@
  *
  * MediaStatus = { ref, direction: 'out' | 'in', state, reason, done, total,
  *   mediaId, mime, size, width, height, message }
- *   out: 'uploading' | 'sending' | 'sent' | 'delivered' | 'failed'
+ *   out: 'uploading' | 'sending' | 'sent' (the blind peer holds it all)
+ *        | 'delivered' (every recipient has it) | 'failed' (retry() it)
  *   in:  'pending' | 'downloading' | 'ready' | 'unavailable' | 'over-budget'
  *        | 'failed' | 'expired'
  *   both: 'paused' (media unavailable now: reason 'private-route'),
@@ -239,7 +240,8 @@ class MediaManager {
       if (conversationId && rec.conv !== conversationId) continue
       if (rec.state === 'removed' || (rec.dir === 'in' ? rec.ts : rec.createdAt) >= before) continue
       if (rec.dir === 'out') {
-        if (rec.state !== 'delivered' && !rec.ended && this.m.now() - rec.createdAt < this.retentionMs) continue // still sending
+        const done = rec.state === 'delivered' || rec.state === 'sent' || rec.ended
+        if (!done && this.m.now() - rec.createdAt < this.retentionMs) continue // still sending
         await this.out.closeOne(rec.core)
       } else {
         await this.in._cleanup(rec.core)
