@@ -51,6 +51,7 @@
 const b4a = require('b4a')
 const sodium = require('sodium-universal')
 const { writeUintBE, readUintBE } = require('./kdf')
+const { isSafeName } = require('./records')
 
 const VERSION = 3
 const SECRET_BYTES = 32
@@ -120,11 +121,11 @@ function fromBase64Url (text) {
   return bytes
 }
 
-/** A name shown on screen: NFC, 1..max bytes, no control characters. Null if not allowed. */
+/** A name shown on screen: NFC, 1..max bytes, no control, bidi or invisible characters. Null if not allowed. */
 function hintBytes (name) {
   if (typeof name !== 'string') return null
   const text = typeof name.normalize === 'function' ? name.normalize('NFC') : name
-  if (/[\u0000-\u001f\u007f]/.test(text)) return null // eslint-disable-line no-control-regex
+  if (!isSafeName(text)) return null
   const bytes = b4a.from(text)
   return bytes.byteLength >= 1 && bytes.byteLength <= MAX_HINT_BYTES ? bytes : null
 }
@@ -160,7 +161,7 @@ function encodeLink ({ secret, rendezvous, expiresAt, name = null }) {
   const tail = []
   if (name != null && name !== '') {
     const bytes = hintBytes(name)
-    if (!bytes) throw new TypeError('link name must be 1 to 48 bytes with no control characters')
+    if (!bytes) throw new TypeError('link name must be 1 to 48 bytes with no control, bidi or invisible characters')
     flags |= FLAG_NAME
     tail.push(b4a.from([bytes.byteLength]), bytes)
   }

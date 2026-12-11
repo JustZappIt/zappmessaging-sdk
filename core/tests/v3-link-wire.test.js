@@ -69,6 +69,21 @@ test('link: refused when altered, truncated, padded, of another version or with 
   assert.equal(code(() => w.decodeToken(reChecksum(b => { b[0] = 4 }))), 'UNSUPPORTED_VERSION')
   assert.equal(code(() => w.decodeToken(reChecksum(b => { b[1] = 0x80 }))), 'NEWER_FORMAT')
 
+  // A hint anyone can write: bidi overrides, isolates and invisible characters are refused both ways.
+  const named = (hint) => {
+    const raw = b4a.from(hint)
+    const plain = b4a.from(bytes.subarray(0, bytes.byteLength - 4))
+    const body = b4a.concat([b4a.from([plain[0], 1]), plain.subarray(2), b4a.from([raw.byteLength]), raw])
+    const sum = b4a.alloc(32)
+    require('sodium-universal').crypto_generichash(sum, b4a.concat([b4a.from(w.LABEL.CHECK), b4a.from([0]), body]))
+    return enc(b4a.concat([body, sum.subarray(0, 4)]))
+  }
+  assert.equal(w.decodeToken(named('Club 👨\u200d👩\u200d👧')).name, 'Club 👨\u200d👩\u200d👧', 'emoji with ZWJ are fine')
+  for (const bad of ['Club\u202egpj.exe', 'a\u2066b', 'a\u200bb', '\ufeffClub', 'a\u0085b', 'a\u200fb']) {
+    assert.equal(code(() => w.decodeToken(named(bad))), 'MALFORMED', JSON.stringify(bad))
+    assert.throws(() => w.encodeLink({ secret, rendezvous: rendezvous.publicKey, expiresAt: Date.now(), name: bad }), /bidi/)
+  }
+
   // A phone-era (v2) link payload is not a v3 link, and the reverse.
   const v2 = legacy.buildLink({ secret: b4a.alloc(16, 1), rendezvousPublicKey: rendezvous.publicKey })
   assert.notEqual(w.inspectLink(v2).status, 'ok')

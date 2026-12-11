@@ -126,6 +126,16 @@ function boundedName (name) {
   return name
 }
 
+// Controls, bidi overrides, marks and isolates, and invisible characters: in a
+// name they can reorder or hide the text around it (W12's audit). ZWJ and
+// ZWNJ stay, for emoji and for scripts that need them.
+const UNSAFE_NAME = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb]/ // eslint-disable-line no-control-regex
+
+/** A name others are shown (a group's new name, a link's hint): free text without those. */
+function isSafeName (name) {
+  return typeof name === 'string' && !UNSAFE_NAME.test(name)
+}
+
 /**
  * Validate a decoded record. Returns a normalized copy, or throws.
  * Unknown types are rejected rather than passed on: a later version adds its
@@ -172,8 +182,11 @@ function validateRecord (record) {
       }
       return { v: VERSION, t: record.t, ts: record.ts, member: record.member.toLowerCase() }
     }
-    case TYPES.RENAMED:
-      return { v: VERSION, t: record.t, ts: record.ts, name: boundedName(record.name) }
+    case TYPES.RENAMED: {
+      const name = boundedName(record.name)
+      if (!isSafeName(name)) throw new Error('record: name has control or invisible characters')
+      return { v: VERSION, t: record.t, ts: record.ts, name }
+    }
     default:
       throw new Error('record: unknown type')
   }
@@ -201,5 +214,6 @@ module.exports = {
   normalizeBinding,
   validateRecord,
   encodeRecord,
-  newMessageId
+  newMessageId,
+  isSafeName
 }

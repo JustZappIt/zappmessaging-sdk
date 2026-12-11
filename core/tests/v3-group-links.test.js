@@ -13,6 +13,7 @@ const hcrypto = require('hypercore-crypto')
 const { createHarness, until, inbox, FAST } = require('./helpers/v3-harness')
 const wire = require('../lib/v3/link-wire')
 const kdf = require('../lib/v3/kdf')
+const records = require('../lib/v3/records')
 const { MAX_LINKS_PER_GROUP, GRACE_MS } = require('../lib/v3/links')
 
 const HOUR = 60 * 60 * 1000
@@ -387,6 +388,12 @@ test('rename: members follow the owner\'s record; a late joiner gets the new nam
   const renamed = events(a.messenger, ['renamed'])
   await assert.rejects(a.messenger.renameGroup(conv, 'mine'), /only the group owner/)
   await assert.rejects(owner.messenger.renameGroup(conv, 'x'.repeat(65)), /name too long/)
+  for (const bad of ['club\u202e', 'a\u2067b', 'a\u200bb', 'a\nb']) {
+    await assert.rejects(owner.messenger.renameGroup(conv, bad), /control or invisible/, JSON.stringify(bad))
+    // And a member skips such a record from a hostile owner's own client.
+    assert.throws(() => records.validateRecord({ v: 3, t: 'group_renamed', ts: 1, name: bad }), /control or invisible/)
+  }
+  assert.equal(records.validateRecord({ v: 3, t: 'group_renamed', ts: 1, name: 'Club 👨\u200d👩\u200d👧' }).name, 'Club 👨\u200d👩\u200d👧')
   assert.equal(owner.messenger.conversation(conv).name, 'before', 'a refused name changes nothing')
 
   await owner.messenger.renameGroup(conv, 'after')

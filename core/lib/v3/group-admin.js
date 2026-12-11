@@ -53,7 +53,7 @@ const sodium = require('sodium-universal')
 const kdf = require('./kdf')
 const { ConversationState } = require('./conversation-state')
 const { TYPES: INVITE, MAX_GROUP_MEMBERS } = require('./invites')
-const { TYPES: RECORD, normalizeBinding } = require('./records')
+const { TYPES: RECORD, normalizeBinding, validateRecord } = require('./records')
 
 const REMOVAL_GRACE_MS = 5000
 const RESEND_MIN_MS = 60 * 1000
@@ -140,13 +140,14 @@ class GroupAdmin {
     return this._serial(conversationId, async () => {
       const m = this.m
       const state = m._owned(conversationId)
-      const record = { v: 3, t: RECORD.RENAMED, ts: m.now(), name }
+      // Checked before anything changes: length, and no control, bidi or invisible characters.
+      const record = validateRecord({ v: 3, t: RECORD.RENAMED, ts: m.now(), name })
       if (state.removal) await this._finishRemoval(state, { grace: false })
-      await m._appendTracked(state, record) // validates the name first
-      state.name = name
+      await m._appendTracked(state, record)
+      state.name = record.name
       state.renamedAt = record.ts
       await m._save(state)
-      m.emit('renamed', { conversationId: state.id, name })
+      m.emit('renamed', { conversationId: state.id, name: record.name })
     })
   }
 
