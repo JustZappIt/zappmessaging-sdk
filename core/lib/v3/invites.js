@@ -15,6 +15,11 @@
  *       After a re-key (epoch > 0) it also carries `conv` (the group's local
  *       id, which stays the first groupId's) and `epoch`.
  *
+ *       An invite approving a join request made through a group link also
+ *       carries `link: { id, nonce, sig }`, the owner's proof (link-wire.js).
+ *       The joiner opens it without asking the app to hold it, but only when
+ *       it answers the joiner's own outstanding request (links.js).
+ *
  *   { v: 3, t: 'group-join', conv, core: binding, epoch, ts }
  *       From an invitee back to the owner, with the invitee's new core. The
  *       owner then writes `group_member_added` with that core, so members who
@@ -36,6 +41,7 @@
 
 const b4a = require('b4a')
 const { normalizeBinding } = require('./records')
+const { normalizeAdmit } = require('./link-wire')
 
 const VERSION = 3
 const TYPES = Object.freeze({ DM: 'dm-invite', GROUP: 'group-invite', JOIN: 'group-join', REKEY: 'group-rekey' })
@@ -105,7 +111,7 @@ function validateInvite (payload) {
       const owner = hex32(payload.owner, 'owner')
       if (!seen.has(owner)) throw new Error('invite: owner not a member')
       const epoch = epochOf(payload.epoch)
-      return {
+      const out = {
         v: VERSION,
         t: TYPES.GROUP,
         ts: payload.ts,
@@ -116,6 +122,9 @@ function validateInvite (payload) {
         conv: convId(payload.conv, epoch > 0),
         epoch
       }
+      const link = normalizeAdmit(payload.link)
+      if (link) out.link = link
+      return out
     }
     case TYPES.REKEY: {
       const { members, seen } = memberList(payload.members)

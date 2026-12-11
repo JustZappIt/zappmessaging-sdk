@@ -53,7 +53,7 @@ const sodium = require('sodium-universal')
 const kdf = require('./kdf')
 const { ConversationState } = require('./conversation-state')
 const { TYPES: INVITE, MAX_GROUP_MEMBERS } = require('./invites')
-const { TYPES: RECORD, normalizeBinding } = require('./records')
+const { TYPES: RECORD, normalizeBinding, validateRecord } = require('./records')
 
 const REMOVAL_GRACE_MS = 5000
 const RESEND_MIN_MS = 60 * 1000
@@ -105,8 +105,11 @@ class GroupAdmin {
     return state.id
   }
 
-  /** Owner only: invite one more member. They are admitted when their core arrives. */
-  invite (conversationId, memberHex) {
+  /**
+   * Owner only: invite one more member. They are admitted when their core
+   * arrives. `link` is the proof approving a join request (links.js).
+   */
+  invite (conversationId, memberHex, { link = null } = {}) {
     return this._serial(conversationId, async () => {
       const m = this.m
       const state = m._owned(conversationId)
@@ -124,8 +127,37 @@ class GroupAdmin {
         members: this._memberList(state)
       }
       if (state.epoch > 0) Object.assign(payload, { conv: state.id, epoch: state.epoch })
+      if (link) payload.link = link
       await m._deposit(member, payload)
     })
+  }
+
+  /**
+   * Owner only: rename the group. A `group_renamed` record in our core tells
+   * the members; invites and re-keys carry the name to those who join later.
+   */
+  rename (conversationId, name) {
+    return this._serial(conversationId, async () => {
+      const m = this.m
+      const state = m._owned(conversationId)
+      // Checked before anything changes: length, and no control, bidi or invisible characters.
+      const record = validateRecord({ v: 3, t: RECORD.RENAMED, ts: m.now(), name })
+      if (state.removal) await this._finishRemoval(state, { grace: false })
+      await m._appendTracked(state, record)
+      state.name = record.name
+      state.renamedAt = record.ts
+      await m._save(state)
+      m.emit('renamed', { conversationId: state.id, name: record.name })
+    })
+  }
+
+  /** Member: the owner's `group_renamed` record (current epoch only, checked by the caller). */
+  async onRenamed (state, record) {
+    if (record.ts <= state.renamedAt) return // an older rename read late (rotated cores)
+    state.name = record.name
+    state.renamedAt = record.ts
+    await this.m._save(state)
+    this.m.emit('renamed', { conversationId: state.id, name: record.name })
   }
 
   _memberList (state) {
@@ -365,6 +397,7 @@ class GroupAdmin {
       id, kind: 'group', secret: kdf.groupSecret(invite.groupId), self: m.self, owner: invite.owner, groupId: invite.groupId, name: invite.name
     })
     state.epoch = invite.epoch
+    state.renamedAt = invite.ts // the invite has the name as of then
     for (const mem of invite.members) {
       state.addMember(mem.identity, { name: mem.name })
       if (mem.core) state.setCore(mem.identity, mem.core, m.now())
@@ -393,7 +426,10 @@ class GroupAdmin {
     await this._switch(state, invite.groupId, invite.epoch, {
       skipped: invite.past,
       prepare: () => {
-        if (invite.name) state.name = invite.name
+        if (invite.name && invite.ts > state.renamedAt) {
+          state.name = invite.name
+          state.renamedAt = invite.ts
+        }
         state.joinPending = true
       }
     })

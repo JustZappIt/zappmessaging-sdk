@@ -88,6 +88,7 @@ class ConversationState {
     this.owner = owner ? hex32(owner, 'owner') : null
     this.groupId = groupId ? hex32(groupId, 'groupId') : null
     this.name = name || ''
+    this.renamedAt = 0 // ts of the last group_renamed record applied
     this.members = new Map()
     this.order = []
     this.pending = new Set()
@@ -325,6 +326,7 @@ class ConversationState {
       owner: this.owner,
       groupId: this.groupId,
       name: this.name,
+      renamedAt: this.renamedAt,
       order: this.order.slice(),
       members: this.order.map(id => this.members.get(id)),
       pending: [...this.pending],
@@ -352,6 +354,7 @@ class ConversationState {
       peer: kind === 'dm' ? json.order.find(m => m !== json.self) : null
     })
     state.epoch = json.epoch || 0
+    state.renamedAt = Number.isSafeInteger(json.renamedAt) ? json.renamedAt : 0
     state.past = (json.past || []).map(p => ({ epoch: p.epoch, groupId: p.groupId }))
     state.removed = !!json.removed
     state.removal = json.removal || null

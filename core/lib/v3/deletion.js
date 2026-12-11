@@ -137,6 +137,7 @@ class Deletion {
     await this.kv.del(this.keys.state + id)
     await this.kv.put(DELETING_KEY, (await this.interrupted()).filter(x => x !== id))
     await m.keyWait.forget(id)
+    await m.links.forgetGroup(id)
     if (this.compact) await this.compact()
     m.emit('deleted', { conversationId: id })
   }

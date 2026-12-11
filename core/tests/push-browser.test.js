@@ -12,7 +12,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { IDBFactory } = require('fake-indexeddb')
-const { startPush, subscriptionKeys } = require('./helpers/push-fixtures')
+const { startPush, subscriptionKeys, clock } = require('./helpers/push-fixtures')
 const serverToken = require('../../server/push/token')
 require('./helpers/browser-env')
 
@@ -40,7 +40,7 @@ test('browser crypto mints the same token bytes as the server', () => {
 })
 
 test('createWebMessenger with push: the client runs on the HTTP seam, under push-register and push-ping', async (t) => {
-  const p = await startPush()
+  const p = await startPush({ clock: clock(Date.now()) })
   t.after(() => p.stop())
   const tr = transport(p)
   const web = createWebMessenger({

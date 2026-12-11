@@ -24,7 +24,7 @@ const b4a = require('b4a')
 const hcrypto = require('hypercore-crypto')
 const net = require('./helpers/browser-net')
 const { FakeMailboxServer } = require('./helpers/v3-mailbox-server')
-const { createWebMessenger, RelayLinks, RelaySwarm, ROUTE_CLASSES, v3 } = require('../browser')
+const { createWebMessenger, RelayLinks, RelaySwarm, ROUTE_CLASSES, LINK_ROUTE_CLASSES, v3 } = require('../browser')
 
 /** Resolve when `fn()` is truthy; reject after `timeout` ms. */
 async function until (fn, { timeout = 20000, interval = 50, what = 'condition' } = {}) {
@@ -62,7 +62,7 @@ function fakeTransport (server, blindHttp = null) {
     assert.equal(method, 'POST')
     assert.equal(headers['content-type'], 'application/json')
     const route = path.slice(1)
-    assert.equal(ROUTE_CLASSES[route], cls, 'route ' + route + ' under its own class')
+    assert.ok(ROUTE_CLASSES[route] === cls || LINK_ROUTE_CLASSES[route] === cls, 'route ' + route + ' under its own class')
     if (cls === 'hold' || cls === 'ack') {
       const res = await fetch(blindHttp + path, { method, headers, body })
       return { status: res.status, headers: [...res.headers], body: new Uint8Array(await res.arrayBuffer()) }
@@ -167,6 +167,15 @@ test('browser seams: a DM over the relay, IndexedDB and the HTTP seam, both ways
   // Every mailbox call went through the seam, each under its class.
   const classes = new Set(e.transport.calls.map(c => c.cls))
   assert.deepEqual([...classes].sort(), ['mailbox-deposit', 'mailbox-read'])
+
+  // A group link's reads go under their own class, so W7 can send them apart.
+  const club = await am.createGroup({ name: 'club' })
+  const link = await am.links.create(club)
+  await bm.links.request(link.token)
+  const mark = e.transport.calls.length
+  await am.links._readAllNow()
+  assert.equal((await am.links.requests(club)).length, 1)
+  assert.deepEqual(e.transport.calls.slice(mark).map(c => c.cls + ' ' + c.path), ['mailbox-link-read /v3/list', 'mailbox-link-read /v3/ack'])
 
   // Storage opened with progress, both databases.
   assert.ok(a.progress.some(p => p.stage === 'cores' && p.phase === 'done'))

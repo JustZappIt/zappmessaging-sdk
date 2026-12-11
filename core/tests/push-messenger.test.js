@@ -13,7 +13,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { createHarness, until } = require('./helpers/v3-harness')
-const { startPush, subscriptionKeys } = require('./helpers/push-fixtures')
+const { startPush, subscriptionKeys, clock } = require('./helpers/push-fixtures')
 const { PushClient } = require('../lib/v3/push-client')
 const { MemoryKV } = require('../lib/v3/memory-kv')
 
@@ -40,7 +40,7 @@ async function formGroup (owner, members) {
 
 test('a member who misses a message gets one empty push on its own endpoint', { timeout: 120000 }, async (t) => {
   const h = await createHarness({ blindPeer: true })
-  const p = await startPush()
+  const p = await startPush({ clock: clock(Date.now()) })
   t.after(async () => { await h.teardown(); await p.stop() })
   const a = await pushPeer(h, p, 'alice')
   const b = await pushPeer(h, p, 'bob')
@@ -64,7 +64,7 @@ test('a member who misses a message gets one empty push on its own endpoint', { 
 
 test('removal: each remaining member revokes the token it gave the removed member, at its next append or reconnect', { timeout: 180000 }, async (t) => {
   const h = await createHarness({ size: 4 })
-  const p = await startPush()
+  const p = await startPush({ clock: clock(Date.now()) })
   t.after(async () => { await h.teardown(); await p.stop() })
   const owner = await pushPeer(h, p, 'owner')
   const a = await pushPeer(h, p, 'a')

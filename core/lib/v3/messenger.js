@@ -15,6 +15,11 @@
  * `push.flush`, `push.onGone`, `push.cancel` (push-client.js `seams()`);
  * `purgeCore`, `compact` for deleting a conversation (deletion.js);
  * `media.allowed` for photos (media-manager.js, `messenger.media`).
+ *
+ * Group invite links are `messenger.links` (links.js): the owner's links and
+ * their join requests, and the joiner's own requests. The owner's link
+ * mailboxes are read on their own random schedule (link-schedule.js), from
+ * ready() to close(), through `mailbox.linkPost` if given.
  */
 
 const EventEmitter = require('bare-events')
@@ -37,6 +42,7 @@ const { GroupAdmin } = require('./group-admin')
 const { OnlineSet } = require('./online')
 const { Deletion } = require('./deletion')
 const { KeyWait } = require('./key-wait')
+const { GroupLinks } = require('./links')
 const { purgeStoredCore } = require('./core-purge')
 const { MediaManager } = require('./media-manager')
 
@@ -104,6 +110,7 @@ class Messenger extends EventEmitter {
     this.groups = new GroupAdmin(this, options.rekey)
     this.keyWait = new KeyWait(this, options.keyWait) // key-wait.js: sends pause after a removal (SR M4)
     this.online = new OnlineSet(this, options.sessions) // online.js: active-only sessions (M5)
+    this.links = new GroupLinks(this, { ...options.links, linkPost: mailbox && mailbox.linkPost }) // links.js
     this.media = new MediaManager(this, { ...options.media, ...media }) // media-manager.js: photos
     this._resumeDelayMs = options.delivery?.resumeDelayMs ?? RESUME_DELAY_MS
     this._adminRetryMs = options.rekey?.retryMs ?? ADMIN_RETRY_MS
@@ -137,6 +144,7 @@ class Messenger extends EventEmitter {
     if (this.catchUp_) this._catchUpTimer = this.timers.setTimeout(() => this.catchUp(), this._resumeDelayMs)
     await this._checkRotations()
     await this.groups.resume({ force: true })
+    await this.links.start()
     this._flushPush()
   }
 
@@ -198,6 +206,11 @@ class Messenger extends EventEmitter {
    */
   removeFromGroup (conversationId, memberHex) {
     return this.groups.remove(conversationId, memberHex)
+  }
+
+  /** Owner only: rename a group (a `group_renamed` record). */
+  renameGroup (conversationId, name) {
+    return this.groups.rename(conversationId, name)
   }
 
   /** Delete a conversation on this device, durably and locally (deletion.js). */
@@ -320,7 +333,7 @@ class Messenger extends EventEmitter {
 
   // ── Mailbox ────────────────────────────────────────────────────────────────
 
-  /** Fetch and apply invites addressed to us. */
+  /** Fetch and apply invites addressed to us. Our group links are read apart (links.js). */
   async drainMailbox () {
     if (!this.mailbox) return []
     const delivered = await this.mailbox.drain((entry) => this._onInvite(entry))
@@ -346,12 +359,20 @@ class Messenger extends EventEmitter {
     } catch (_) {
       return true // junk: acknowledge it away
     }
-    const verdict = ask ? await this.acceptInvite({ sender, invite }) : true
+    const target = this.deletion.inviteTarget(sender, invite)
+    // The answer to our own join request (links.js) opens even where the app
+    // would hold a stranger's invite; a cancelled request's answer is dropped.
+    const answer = invite.link ? await this.links.answered(sender, invite, target) : null
+    if (answer && answer.status !== 'requested') return true
+    let verdict = ask ? await this.acceptInvite({ sender, invite, joinRequest: answer ? answer.id : null }) : true
     if (!verdict) return true
+    if (answer && !this.states.has(target)) {
+      verdict = true
+      await this.deletion.revive(target)
+    }
     if (invite.t === INVITE.REKEY && !this.states.has(invite.conv)) return this.deletion.refresh(sender, invite)
     // An invite to a conversation the user deleted, or one the app holds,
     // waits for the user: stored before the mailbox entry is acknowledged.
-    const target = this.deletion.inviteTarget(sender, invite)
     if (target && !this.states.has(target)) {
       const deleted = await this.deletion.isDeleted(target)
       if (deleted || verdict === 'hold') {
@@ -376,7 +397,9 @@ class Messenger extends EventEmitter {
       return true
     }
 
-    return this.groups.onInvite(sender, invite)
+    const done = await this.groups.onInvite(sender, invite)
+    if (answer && this.states.has(target)) await this.links.consume(answer.id, target)
+    return done
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
@@ -496,6 +519,7 @@ class Messenger extends EventEmitter {
     // them after a re-key could re-add a removed member.
     if (state.kind !== 'group' || writer !== state.owner || state.isOwner()) return
     if (state.coreEpoch(coreKey) !== state.epoch) return
+    if (record.t === RECORD.RENAMED) return this.groups.onRenamed(state, record)
     if (record.t === RECORD.MEMBER_ADDED) {
       const added = state.addMember(record.member, { name: record.name })
       // The record names the core the member joined with. If we already know a
@@ -619,6 +643,7 @@ class Messenger extends EventEmitter {
     this.timers.clearInterval(this._rotationTimer)
     this.timers.clearInterval(this._adminTimer)
     this.timers.clearTimeout(this._catchUpTimer)
+    await this.links.stop()
     this.keyWait.close()
     await this.delivery.close()
     if (this.catchUp_) await this.catchUp_.close()
