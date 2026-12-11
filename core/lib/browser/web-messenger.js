@@ -49,6 +49,11 @@
  * or started a chat with); without it every new conversation is a request.
  * For a group the sender is its owner. An app `acceptInvite` replaces this
  * default entirely.
+ *
+ * Group links (W13b): web.messenger.links (v3/links.js). A group invite that
+ * answers the person's own join request opens whatever `isContact` says; the
+ * app's `acceptInvite` is still asked (with `joinRequest` set), and only a
+ * `false` drops it.
  */
 
 const Corestore = require('corestore')

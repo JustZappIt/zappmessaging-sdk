@@ -105,8 +105,11 @@ class GroupAdmin {
     return state.id
   }
 
-  /** Owner only: invite one more member. They are admitted when their core arrives. */
-  invite (conversationId, memberHex) {
+  /**
+   * Owner only: invite one more member. They are admitted when their core
+   * arrives. `link` is the proof approving a join request (links.js).
+   */
+  invite (conversationId, memberHex, { link = null } = {}) {
     return this._serial(conversationId, async () => {
       const m = this.m
       const state = m._owned(conversationId)
@@ -124,6 +127,7 @@ class GroupAdmin {
         members: this._memberList(state)
       }
       if (state.epoch > 0) Object.assign(payload, { conv: state.id, epoch: state.epoch })
+      if (link) payload.link = link
       await m._deposit(member, payload)
     })
   }

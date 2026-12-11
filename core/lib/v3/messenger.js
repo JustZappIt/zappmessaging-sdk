@@ -14,6 +14,9 @@
  * frame; P1 `push.issue`, `push.revoke`, `push.ping`, `push.valid`,
  * `push.flush`, `push.onGone`, `push.cancel` (push-client.js `seams()`);
  * `purgeCore`, `compact` for deleting a conversation (deletion.js).
+ *
+ * Group invite links are `messenger.links` (links.js): the owner's links and
+ * their join requests, and the joiner's own requests.
  */
 
 const EventEmitter = require('bare-events')
@@ -36,6 +39,7 @@ const { GroupAdmin } = require('./group-admin')
 const { OnlineSet } = require('./online')
 const { Deletion } = require('./deletion')
 const { KeyWait } = require('./key-wait')
+const { GroupLinks } = require('./links')
 const { purgeStoredCore } = require('./core-purge')
 
 const { directConversationId } = kdf
@@ -102,6 +106,7 @@ class Messenger extends EventEmitter {
     this.groups = new GroupAdmin(this, options.rekey)
     this.keyWait = new KeyWait(this, options.keyWait) // key-wait.js: sends pause after a removal (SR M4)
     this.online = new OnlineSet(this, options.sessions) // online.js: active-only sessions (M5)
+    this.links = new GroupLinks(this, options.links) // links.js: group invite links, owner and joiner
     this._resumeDelayMs = options.delivery?.resumeDelayMs ?? RESUME_DELAY_MS
     this._adminRetryMs = options.rekey?.retryMs ?? ADMIN_RETRY_MS
     this._catchUpTimer = null
@@ -316,11 +321,12 @@ class Messenger extends EventEmitter {
 
   // ── Mailbox ────────────────────────────────────────────────────────────────
 
-  /** Fetch and apply invites addressed to us. */
+  /** Fetch and apply invites addressed to us, and the join requests of our group links. */
   async drainMailbox () {
     if (!this.mailbox) return []
     const delivered = await this.mailbox.drain((entry) => this._onInvite(entry))
     await this.groups.resume()
+    await this.links.drain()
     return delivered
   }
 
@@ -342,12 +348,20 @@ class Messenger extends EventEmitter {
     } catch (_) {
       return true // junk: acknowledge it away
     }
-    const verdict = ask ? await this.acceptInvite({ sender, invite }) : true
+    const target = this.deletion.inviteTarget(sender, invite)
+    // The answer to our own join request (links.js) opens even where the app
+    // would hold a stranger's invite; a cancelled request's answer is dropped.
+    const answer = invite.link ? await this.links.answered(sender, invite, target) : null
+    if (answer && answer.status !== 'requested') return true
+    let verdict = ask ? await this.acceptInvite({ sender, invite, joinRequest: answer ? answer.id : null }) : true
     if (!verdict) return true
+    if (answer && !this.states.has(target)) {
+      verdict = true
+      await this.deletion.revive(target)
+    }
     if (invite.t === INVITE.REKEY && !this.states.has(invite.conv)) return this.deletion.refresh(sender, invite)
     // An invite to a conversation the user deleted, or one the app holds,
     // waits for the user: stored before the mailbox entry is acknowledged.
-    const target = this.deletion.inviteTarget(sender, invite)
     if (target && !this.states.has(target)) {
       const deleted = await this.deletion.isDeleted(target)
       if (deleted || verdict === 'hold') {
@@ -372,7 +386,9 @@ class Messenger extends EventEmitter {
       return true
     }
 
-    return this.groups.onInvite(sender, invite)
+    const done = await this.groups.onInvite(sender, invite)
+    if (answer && this.states.has(target)) await this.links.consume(answer.id, target)
+    return done
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
