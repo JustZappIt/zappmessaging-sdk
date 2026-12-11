@@ -163,7 +163,10 @@ test('approval proof: only the link\'s owner can make it, and it fits one reques
   assert.equal(check(proof, { conv: OTHER_CONV }), false)
   assert.equal(check({ ...proof, nonce: b4a.toString(w.randomNonce(), 'hex') }), false)
   assert.equal(check({ ...proof, id: b4a.toString(w.linkIdOf(otherLink.secret), 'hex') }), false)
-  assert.equal(check({ ...proof, sig: proof.sig.slice(0, -2) + '00' }), false)
+  // Flip one bit (the last byte of S is often 00 already, so overwriting it can change nothing).
+  const flipped = b4a.from(proof.sig, 'hex')
+  flipped[0] ^= 1
+  assert.equal(check({ ...proof, sig: b4a.toString(flipped, 'hex') }), false)
   assert.equal(check(null), false)
   assert.equal(check({ ...proof, sig: 'zz' }), false)
   assert.equal(check(proof, { conv: 'dm_' + 'ab'.repeat(16) }), false)
