@@ -10,6 +10,7 @@
  *   { v: 3, t: 'next-core', ts, core: binding }          last record of a rotated core
  *   { v: 3, t: 'group_member_added', ts, member, name, core: binding }   owner only
  *   { v: 3, t: 'group_member_removed', ts, member }       owner only
+ *   { v: 3, t: 'group_renamed', ts, name }                owner only
  *
  * A core binding ties a core key to an identity inside one conversation, and
  * is signed from both ends:
@@ -51,7 +52,8 @@ const TYPES = Object.freeze({
   MESSAGE: 'msg',
   NEXT_CORE: 'next-core',
   MEMBER_ADDED: 'group_member_added',
-  MEMBER_REMOVED: 'group_member_removed'
+  MEMBER_REMOVED: 'group_member_removed',
+  RENAMED: 'group_renamed'
 })
 
 function bindingBytes (ctx, coreKey) {
@@ -170,6 +172,8 @@ function validateRecord (record) {
       }
       return { v: VERSION, t: record.t, ts: record.ts, member: record.member.toLowerCase() }
     }
+    case TYPES.RENAMED:
+      return { v: VERSION, t: record.t, ts: record.ts, name: boundedName(record.name) }
     default:
       throw new Error('record: unknown type')
   }

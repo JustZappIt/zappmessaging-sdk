@@ -352,3 +352,32 @@ test('links: the app can still refuse an answer (a blocked owner): nothing opens
   assert.equal(joiner.messenger.conversation(conv), null)
   assert.deepEqual(await joiner.messenger.pendingInvites(), [])
 })
+
+test('rename: members follow the owner\'s record; a late joiner gets the new name; an older record never wins', { timeout: 60000 }, async (t) => {
+  const h = await createHarness()
+  t.after(() => h.teardown())
+  const owner = await h.createPeer()
+  const a = await h.createPeer()
+  const conv = await owner.messenger.createGroup({ name: 'before', members: [a.hex] })
+  await a.messenger.drainMailbox()
+  await owner.messenger.drainMailbox()
+  const renamed = events(a.messenger, ['renamed'])
+  await assert.rejects(a.messenger.renameGroup(conv, 'mine'), /only the group owner/)
+  await assert.rejects(owner.messenger.renameGroup(conv, 'x'.repeat(65)), /name too long/)
+  assert.equal(owner.messenger.conversation(conv).name, 'before', 'a refused name changes nothing')
+
+  await owner.messenger.renameGroup(conv, 'after')
+  assert.equal(owner.messenger.conversation(conv).name, 'after')
+  await until(() => a.messenger.conversation(conv).name === 'after', { what: 'rename at the member' })
+  assert.deepEqual(renamed.map(e => e.name), ['after'])
+
+  const late = await h.createPeer()
+  await owner.messenger.inviteToGroup(conv, late.hex)
+  await late.messenger.drainMailbox()
+  assert.equal(late.messenger.conversation(conv).name, 'after')
+
+  // An older record read late changes nothing.
+  const state = a.messenger.conversation(conv)
+  await a.messenger.groups.onRenamed(state, { t: 'group_renamed', ts: state.renamedAt - 1, name: 'stale' })
+  assert.equal(state.name, 'after')
+})

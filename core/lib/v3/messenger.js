@@ -201,6 +201,11 @@ class Messenger extends EventEmitter {
     return this.groups.remove(conversationId, memberHex)
   }
 
+  /** Owner only: rename a group (a `group_renamed` record). */
+  renameGroup (conversationId, name) {
+    return this.groups.rename(conversationId, name)
+  }
+
   /** Delete a conversation on this device, durably and locally (deletion.js). */
   deleteConversation (conversationId) {
     return this.deletion.delete(conversationId)
@@ -507,6 +512,7 @@ class Messenger extends EventEmitter {
     // them after a re-key could re-add a removed member.
     if (state.kind !== 'group' || writer !== state.owner || state.isOwner()) return
     if (state.coreEpoch(coreKey) !== state.epoch) return
+    if (record.t === RECORD.RENAMED) return this.groups.onRenamed(state, record)
     if (record.t === RECORD.MEMBER_ADDED) {
       const added = state.addMember(record.member, { name: record.name })
       // The record names the core the member joined with. If we already know a

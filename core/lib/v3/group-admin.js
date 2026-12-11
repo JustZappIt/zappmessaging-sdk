@@ -132,6 +132,33 @@ class GroupAdmin {
     })
   }
 
+  /**
+   * Owner only: rename the group. A `group_renamed` record in our core tells
+   * the members; invites and re-keys carry the name to those who join later.
+   */
+  rename (conversationId, name) {
+    return this._serial(conversationId, async () => {
+      const m = this.m
+      const state = m._owned(conversationId)
+      const record = { v: 3, t: RECORD.RENAMED, ts: m.now(), name }
+      if (state.removal) await this._finishRemoval(state, { grace: false })
+      await m._appendTracked(state, record) // validates the name first
+      state.name = name
+      state.renamedAt = record.ts
+      await m._save(state)
+      m.emit('renamed', { conversationId: state.id, name })
+    })
+  }
+
+  /** Member: the owner's `group_renamed` record (current epoch only, checked by the caller). */
+  async onRenamed (state, record) {
+    if (record.ts <= state.renamedAt) return // an older rename read late (rotated cores)
+    state.name = record.name
+    state.renamedAt = record.ts
+    await this.m._save(state)
+    this.m.emit('renamed', { conversationId: state.id, name: record.name })
+  }
+
   _memberList (state) {
     return state.order.map(id => {
       const member = state.members.get(id)
@@ -369,6 +396,7 @@ class GroupAdmin {
       id, kind: 'group', secret: kdf.groupSecret(invite.groupId), self: m.self, owner: invite.owner, groupId: invite.groupId, name: invite.name
     })
     state.epoch = invite.epoch
+    state.renamedAt = invite.ts // the invite has the name as of then
     for (const mem of invite.members) {
       state.addMember(mem.identity, { name: mem.name })
       if (mem.core) state.setCore(mem.identity, mem.core, m.now())
@@ -397,7 +425,10 @@ class GroupAdmin {
     await this._switch(state, invite.groupId, invite.epoch, {
       skipped: invite.past,
       prepare: () => {
-        if (invite.name) state.name = invite.name
+        if (invite.name && invite.ts > state.renamedAt) {
+          state.name = invite.name
+          state.renamedAt = invite.ts
+        }
         state.joinPending = true
       }
     })
