@@ -114,7 +114,9 @@ class GroupAdmin {
       const m = this.m
       const state = m._owned(conversationId)
       const member = memberHex.toLowerCase()
-      if (state.members.size + state.pending.size + 1 > MAX_GROUP_MEMBERS) throw new Error('v3: group full')
+      // Re-sending to someone already invited (Resend) adds nobody, so it works at the cap.
+      const adding = state.pending.has(member) ? 0 : 1
+      if (state.members.size + state.pending.size + adding > MAX_GROUP_MEMBERS) throw new Error('v3: group full')
       state.addPending(member)
       await m._save(state)
       const payload = {
