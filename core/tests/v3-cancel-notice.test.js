@@ -130,10 +130,13 @@ test('cancel notice: only the owner\'s counts, and never against a newer invite'
   assert.deepEqual(cancelled, [])
   assert.deepEqual((await x.messenger.pendingInvites()).map(p => p.cancelled), [false])
 
-  // An open group ignores them too.
+  // An open group ignores them too: the owner's for an older epoch, and
+  // anyone else's even for the current one.
   const removed = events(m.messenger, 'removed')
   await owner.messenger._deposit(m.hex, { v: 3, t: 'group-cancel', ts: Date.now(), conv, epoch: 0 })
+  await x.messenger._deposit(m.hex, { v: 3, t: 'group-cancel', ts: Date.now(), conv, epoch: 1 })
   await m.messenger.drainMailbox()
+  assert.equal(m.messenger.conversation(conv).epoch, 1)
   assert.deepEqual(removed, [])
   assert.ok(!m.messenger.conversation(conv).removed)
 
