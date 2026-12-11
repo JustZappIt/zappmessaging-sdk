@@ -223,3 +223,16 @@ test('links: at most two media links at once, however many photos are on their w
   assert.ok(most >= 1 && most <= 2, 'at most two at once (saw ' + most + ')')
 })
 
+test('prune leaves a photo whose download is running, which would write its state back', async t => {
+  const { a, b, conv } = await setup(t)
+  const { core, descriptor } = await forged(a, conv, fx.jpeg(640, 480, 100 * 1000), {}, { serve: false })
+  t.after(() => core.close())
+  const ref = { from: a.hex, ts: Date.now() - 1000, media: descriptor }
+  await untilState(b, conv, ref, 'downloading')
+  assert.equal(await b.messenger.media.prune({ conversationId: conv, before: Date.now() }), 0)
+  await untilState(b, conv, ref, 'unavailable')
+  assert.equal(await b.messenger.media.prune({ conversationId: conv, before: Date.now() }), 1)
+  await tick(500)
+  assert.equal((await statusOf(b, conv, ref)).state, 'removed')
+})
+

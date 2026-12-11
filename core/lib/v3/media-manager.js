@@ -257,6 +257,7 @@ class MediaManager {
         if (!done && this.m.now() - rec.createdAt < this.retentionMs) continue // still sending
         await this.out.closeOne(rec.core)
       } else {
+        if (this.in.active.has(rec.core)) continue // its download would write its state back: the next pass
         await this.in._cleanup(rec.core)
       }
       await this.purge(rec)
