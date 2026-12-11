@@ -355,6 +355,8 @@ class Messenger extends EventEmitter {
     } catch (_) {
       return true // junk: acknowledge it away
     }
+    // Only ever narrows what we hold (invite-cancel.js): the app isn't asked.
+    if (invite.t === INVITE.CANCEL) return this.groups.onInvite(sender, invite)
     const target = this.deletion.inviteTarget(sender, invite)
     // A group we know is only ever its owner's (group squatting, deletion.js mayOwn).
     if (invite.t === INVITE.GROUP && target && !(await this.deletion.mayOwn(target, sender))) {
@@ -533,20 +535,22 @@ class Messenger extends EventEmitter {
       }
       if (learned) await this._coreLearned(state, record.member)
     } else if (record.t === RECORD.MEMBER_REMOVED) {
-      if (record.member === this.self) {
-        if (state.removed) return
-        state.removed = true
-        await this._save(state)
-        this.emit('removed', { conversationId: state.id })
-        await this.keyWait.forget(state.id)
-        await this._closeSession(state.id)
-        ;(await this.deletion.retire(state))()
-        return
-      }
+      if (record.member === this.self) return this._removedSelf(state)
       // Until the re-key, anything we write the removed member could read.
       await this.keyWait.begin(state)
       await this._memberGone(state, record.member)
     }
+  }
+
+  /** We are out of a group: removed, or (reason 'invite-cancelled') our invite was cancelled. */
+  async _removedSelf (state, { reason } = {}) {
+    if (state.removed) return
+    state.removed = true
+    await this._save(state)
+    this.emit('removed', reason ? { conversationId: state.id, reason } : { conversationId: state.id })
+    await this.keyWait.forget(state.id)
+    await this._closeSession(state.id)
+    ;(await this.deletion.retire(state))()
   }
 
   async _memberGone (state, member) {

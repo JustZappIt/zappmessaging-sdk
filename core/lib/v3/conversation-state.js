@@ -101,6 +101,8 @@ class ConversationState {
     // confirm the current epoch, with their resend schedule.
     this.removal = null
     this.rekeyWaiting = {}
+    // Owner only: invitees whose invite was cancelled, still to be told so.
+    this.cancelNotices = {}
     // Member only: we switched epochs and the owner hasn't had our new core yet.
     this.joinPending = false
     // Keys of cores no longer listed (a previous core past MAX_PREVIOUS_CORES,
@@ -336,6 +338,7 @@ class ConversationState {
       removed: this.removed,
       removal: this.removal ? { ...this.removal } : null,
       rekeyWaiting: JSON.parse(JSON.stringify(this.rekeyWaiting)),
+      cancelNotices: JSON.parse(JSON.stringify(this.cancelNotices)),
       joinPending: this.joinPending,
       dropped: this.dropped.slice()
     }
@@ -359,6 +362,7 @@ class ConversationState {
     state.removed = !!json.removed
     state.removal = json.removal || null
     state.rekeyWaiting = json.rekeyWaiting || {}
+    state.cancelNotices = json.cancelNotices || {}
     state.joinPending = !!json.joinPending
     state.dropped = (json.dropped || []).filter(k => typeof k === 'string' && HEX32.test(k)).slice(0, MAX_DROPPED)
     state.members.clear()

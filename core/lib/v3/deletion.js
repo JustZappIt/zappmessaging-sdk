@@ -43,6 +43,10 @@
  * moves a held invite to the new epoch (refresh). Peer traffic can't reach
  * it: it has no session and no open core.
  *
+ * A held group invite its owner then cancelled (a `group-cancel`) stays
+ * listed with `cancelled: true` until declined; accepting it throws
+ * 'v3: invite cancelled' (code 'invite-cancelled').
+ *
  * Requests (SR M3) use the same store. When the app's `acceptInvite` answers
  * 'hold' for an invite that would open a new conversation, it is kept here
  * with reason 'request' instead of opening: no core, no writer, no session,
@@ -290,12 +294,29 @@ class Deletion {
     })
   }
 
-  /** What the Requests list needs: [{ conversationId, kind, reason, from, name, at }]. */
+  /**
+   * The owner cancelled the group invite held for `cancel.conv` (a
+   * `group-cancel`): the held invite, if it is that owner's and of that
+   * epoch or older, stays listed but flagged, and acceptPending refuses it.
+   */
+  cancelHeld (sender, cancel) {
+    return this._serial(cancel.conv, async () => {
+      const p = await this.kv.get(PENDING_PREFIX + cancel.conv)
+      if (!p || p.kind !== 'group' || p.from !== sender || p.cancelled) return true
+      if ((p.payload.epoch || 0) > cancel.epoch) return true // invited again since
+      p.cancelled = true
+      await this.kv.put(PENDING_PREFIX + cancel.conv, p)
+      this.m.emit('invite-cancelled', { conversationId: cancel.conv, kind: 'group', from: sender })
+      return true
+    })
+  }
+
+  /** What the Requests list needs: [{ conversationId, kind, reason, from, name, at, cancelled }]. */
   async pending () {
     const out = []
     for (const id of (await this.kv.get(PENDING_KEY)) || []) {
       const p = await this.kv.get(PENDING_PREFIX + id)
-      if (p) out.push({ conversationId: p.conversationId, kind: p.kind, reason: p.reason || 'deleted', from: p.from, name: p.name, at: p.at })
+      if (p) out.push({ conversationId: p.conversationId, kind: p.kind, reason: p.reason || 'deleted', from: p.from, name: p.name, at: p.at, cancelled: !!p.cancelled })
     }
     return out
   }
@@ -309,6 +330,7 @@ class Deletion {
     return this._serial(id, async () => {
       const p = await this.kv.get(PENDING_PREFIX + id)
       if (!p) throw new Error('v3: no pending invite for ' + id)
+      if (p.cancelled) throw Object.assign(new Error('v3: invite cancelled'), { code: 'invite-cancelled' })
       await this.revive(id)
       await this._dropPending(id)
       await this.m._onInvite({ sender: p.from, payload: p.payload }, { ask: false })
