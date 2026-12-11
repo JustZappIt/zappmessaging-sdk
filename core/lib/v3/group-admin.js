@@ -31,6 +31,9 @@
  *     once more at each start. One the mailbox took is deposited again only
  *     after 25 days, before the mailbox's 30-day sweep drops it.
  *
+ * Cancelling an invite (cancelInvite) is a removal of someone pending, who
+ * gets no re-key but a `group-cancel` (invite-cancel.js).
+ *
  * Member, on `group-rekey` from the owner:
  *  - an older or equal epoch is ignored, except that a repeat of the current
  *    one re-sends our join (the owner may have missed it);
@@ -54,6 +57,7 @@ const kdf = require('./kdf')
 const { ConversationState } = require('./conversation-state')
 const { TYPES: INVITE, MAX_GROUP_MEMBERS } = require('./invites')
 const { TYPES: RECORD, normalizeBinding, validateRecord } = require('./records')
+const { notifyCancelled, onCancelled } = require('./invite-cancel')
 
 const REMOVAL_GRACE_MS = 5000
 const RESEND_MIN_MS = 60 * 1000
@@ -114,8 +118,11 @@ class GroupAdmin {
       const m = this.m
       const state = m._owned(conversationId)
       const member = memberHex.toLowerCase()
-      if (state.members.size + state.pending.size + 1 > MAX_GROUP_MEMBERS) throw new Error('v3: group full')
+      // Re-sending to someone already invited (Resend) adds nobody, so it works at the cap.
+      const adding = state.pending.has(member) ? 0 : 1
+      if (state.members.size + state.pending.size + adding > MAX_GROUP_MEMBERS) throw new Error('v3: group full')
       state.addPending(member)
+      delete state.cancelNotices[member] // invited again
       await m._save(state)
       const payload = {
         v: 3,
@@ -216,6 +223,7 @@ class GroupAdmin {
     else if (state.pending.has(r.member)) { // a cancelled invite
       state.pending.delete(r.member)
       delete state.rekeyWaiting[r.member]
+      state.cancelNotices[r.member] = { epoch: r.epoch - 1, due: 0, delay: 0, sent: 0 }
       await m.push.memberRemoved(state.id, r.member)
       await m._save(state)
       m._coresChanged(state)
@@ -296,6 +304,7 @@ class GroupAdmin {
       }
       changed = true
     }
+    if (await notifyCancelled(this, state, now)) changed = true
     if (changed) await m._save(state)
   }
 
@@ -383,6 +392,7 @@ class GroupAdmin {
       if (state) await this._serial(state.id, () => this._onRekey(state, sender, invite))
       return true
     }
+    if (invite.t === INVITE.CANCEL) return onCancelled(this, sender, invite)
     return true
   }
 

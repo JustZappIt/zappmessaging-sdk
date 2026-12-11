@@ -34,14 +34,19 @@
  * us. An owner that deletes its group leaves the others with a group nobody
  * can add to or remove from.
  *
- * The tombstone stays. A later invite to the same conversation (the contact
- * starting the DM again, the owner inviting us back) is not opened: it is
+ * The tombstone stays, with a group's owner. A later invite to the same
+ * conversation (the contact starting the DM again, the owner inviting us
+ * back; a group invite from anyone else is refused, see mayOwn) is not opened: it is
  * kept as pending (`v3/pending/<id>`, before the mailbox entry is acked) and
  * announced with 'invite-pending'. It opens only when the user accepts it
  * (acceptPending) or starts the DM again (startDirect); either clears the
  * tombstone. Joins for a deleted group are acknowledged away; a re-key only
  * moves a held invite to the new epoch (refresh). Peer traffic can't reach
  * it: it has no session and no open core.
+ *
+ * A held group invite its owner then cancelled (a `group-cancel`) stays
+ * listed with `cancelled: true` until declined; accepting it throws
+ * 'v3: invite cancelled' (code 'invite-cancelled').
  *
  * Requests (SR M3) use the same store. When the app's `acceptInvite` answers
  * 'hold' for an invite that would open a new conversation, it is kept here
@@ -121,7 +126,42 @@ class Deletion {
   }
 
   async _tombstone (id) {
-    if (!(await this.kv.get(DELETED_PREFIX + id))) await this.kv.put(DELETED_PREFIX + id, { at: this.m.now() })
+    if (await this.kv.get(DELETED_PREFIX + id)) return
+    const tomb = { at: this.m.now() }
+    // A group's owner is kept, so only it can invite us back (mayOwn).
+    const owner = await this._knownOwner(id)
+    if (owner) tomb.owner = owner
+    await this.kv.put(DELETED_PREFIX + id, tomb)
+  }
+
+  async _knownOwner (id) {
+    let state = this.m.states.get(id)
+    if (!state) {
+      const json = await this.kv.get(this.keys.state + id)
+      if (json) state = { kind: json.kind, owner: json.owner }
+    }
+    if (state) return state.kind === 'group' ? state.owner : null
+    const p = await this.kv.get(PENDING_PREFIX + id)
+    return p && p.kind === 'group' ? p.from : null
+  }
+
+  /**
+   * May `sender` invite us to group `id` (stops group squatting)? A group
+   * invite names its conversation itself: after a re-key it is taken as
+   * written, and at epoch 0 anyone who knows the group id can write it. So
+   * for a group we know (open, deleted, or with an invite held) only its
+   * owner may: the open group's, the one the tombstone recorded, or the
+   * sender of the invite held. A tombstone with no owner (written before
+   * owners were recorded) takes no group invite at all. An unknown id is
+   * anyone's: there is nothing yet to squat.
+   */
+  async mayOwn (id, sender) {
+    const state = this.m.states.get(id)
+    if (state) return state.kind === 'group' && state.owner === sender
+    const tomb = await this.kv.get(DELETED_PREFIX + id)
+    if (tomb) return tomb.owner === sender
+    const p = await this.kv.get(PENDING_PREFIX + id)
+    return !p || (p.kind === 'group' && p.from === sender)
   }
 
   async _finish (id) {
@@ -261,12 +301,29 @@ class Deletion {
     })
   }
 
-  /** What the Requests list needs: [{ conversationId, kind, reason, from, name, at }]. */
+  /**
+   * The owner cancelled the group invite held for `cancel.conv` (a
+   * `group-cancel`): the held invite, if it is that owner's and of that
+   * epoch or older, stays listed but flagged, and acceptPending refuses it.
+   */
+  cancelHeld (sender, cancel) {
+    return this._serial(cancel.conv, async () => {
+      const p = await this.kv.get(PENDING_PREFIX + cancel.conv)
+      if (!p || p.kind !== 'group' || p.from !== sender || p.cancelled) return true
+      if ((p.payload.epoch || 0) > cancel.epoch) return true // invited again since
+      p.cancelled = true
+      await this.kv.put(PENDING_PREFIX + cancel.conv, p)
+      this.m.emit('invite-cancelled', { conversationId: cancel.conv, kind: 'group', from: sender })
+      return true
+    })
+  }
+
+  /** What the Requests list needs: [{ conversationId, kind, reason, from, name, at, cancelled }]. */
   async pending () {
     const out = []
     for (const id of (await this.kv.get(PENDING_KEY)) || []) {
       const p = await this.kv.get(PENDING_PREFIX + id)
-      if (p) out.push({ conversationId: p.conversationId, kind: p.kind, reason: p.reason || 'deleted', from: p.from, name: p.name, at: p.at })
+      if (p) out.push({ conversationId: p.conversationId, kind: p.kind, reason: p.reason || 'deleted', from: p.from, name: p.name, at: p.at, cancelled: !!p.cancelled })
     }
     return out
   }
@@ -280,6 +337,7 @@ class Deletion {
     return this._serial(id, async () => {
       const p = await this.kv.get(PENDING_PREFIX + id)
       if (!p) throw new Error('v3: no pending invite for ' + id)
+      if (p.cancelled) throw Object.assign(new Error('v3: invite cancelled'), { code: 'invite-cancelled' })
       await this.revive(id)
       await this._dropPending(id)
       await this.m._onInvite({ sender: p.from, payload: p.payload }, { ask: false })
