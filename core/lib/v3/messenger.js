@@ -356,6 +356,11 @@ class Messenger extends EventEmitter {
       return true // junk: acknowledge it away
     }
     const target = this.deletion.inviteTarget(sender, invite)
+    // A group we know is only ever its owner's (group squatting, deletion.js mayOwn).
+    if (invite.t === INVITE.GROUP && target && !(await this.deletion.mayOwn(target, sender))) {
+      this.emit('invite-refused', { conversationId: target, kind: 'group', from: sender, reason: 'not-owner' })
+      return true
+    }
     // The answer to our own join request (links.js) opens even where the app
     // would hold a stranger's invite; a cancelled request's answer is dropped.
     const answer = invite.link ? await this.links.answered(sender, invite, target) : null
