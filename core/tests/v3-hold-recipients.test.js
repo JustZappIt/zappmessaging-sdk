@@ -156,6 +156,34 @@ test('over the cap: Sent covers only blocks every unheld recipient already has',
   assert.equal(rec.sent, 5)
 })
 
+test('over the cap: an unheld recipient behind the hold\'s start doesn\'t keep the link open', async () => {
+  // A stand-in for BlindPeerClient.heldLength: the blind peer stores only
+  // from the hold's start, so its contiguous length from block 0 stays 0.
+  const blind = new Set()
+  const client = { hold: async () => {}, heldLength: (core, from = 0) => { let end = from; while (blind.has(end)) end++; return end } }
+  const entry = fakeEntry()
+  const { delivery, rec, list, claims } = setup({ entry, client, n: 100, length: 3 })
+  for (const r of list.slice(0, 99)) claims[r] = 2 // the listed hold 2 of 3
+  let uploads = 0
+  delivery._upload = async () => { uploads++; blind.add(2) }
+  await delivery._evaluate(rec)
+  assert.equal(rec.start, 2)
+  await delivery._evaluate(rec)
+  assert.equal(rec.uploaded, 3, 'the blind peer holds all the hold covers')
+  assert.equal(rec.sent, 0, 'still Sending…: the unheld recipient has nothing')
+  const before = uploads
+  await delivery._evaluate(rec)
+  assert.equal(uploads, before, 'nothing left to upload')
+  // The link closes although Sent is short of the length.
+  delivery.records.set(rec.core, rec)
+  let closed = false
+  delivery.links.set('c', { link: { close: async () => { closed = true } }, cores: new Set([rec.core]), idleSince: 0 })
+  delivery.linkLingerMs = 0
+  delivery._closeIdleLinks()
+  delivery._closeIdleLinks()
+  assert.equal(closed, true)
+})
+
 test('a record saved before `uploaded` existed still closes its link once Sent', async () => {
   const client = { hold: async () => {}, heldLength: () => 0 }
   const entry = fakeEntry()
@@ -212,4 +240,18 @@ test('real server: holds for 98, 99, 100 and 128 recipients are accepted with at
     await delivery.close()
   }
   assert.ok(bp.requests.filter(r => r.route === 'v3/blind/hold').every(r => r.status === 200), 'every hold was accepted')
+})
+
+test('real server: an unheld recipient behind the hold\'s start doesn\'t stop the upload counting as done', async t => {
+  const bp = await startRealBlindPeer(t)
+  const w = await writerCore(t, 3)
+  const client = new BlindPeerClient(bp.transport())
+  const { delivery, rec, list, claims } = setup({ entry: { core: w.core }, client, n: 100, length: 3 })
+  t.after(() => delivery.close())
+  for (const r of list.slice(0, 99)) claims[r] = 2 // the listed hold 2 of 3; the unheld one nothing
+  await delivery._evaluate(rec)
+  assert.equal((await bp.api.state.get('h', w.key)).start, 2)
+  await until(async () => (await bp.storedBlocks(w.key)) === 1, 8000)
+  await until(async () => { await delivery._evaluate(rec); return rec.uploaded === 3 }, 8000)
+  assert.equal(rec.sent, 0, 'still Sending…: the unheld recipient has nothing')
 })

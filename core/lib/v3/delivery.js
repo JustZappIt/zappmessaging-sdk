@@ -350,10 +350,14 @@ class Delivery {
     // States. A removed member that must still get its removal record isn't
     // counted for Delivered: its claims are no longer read.
     let delivered = rec.length
-    let floor = rec.length // every recipient holds the blocks below this
+    // Every recipient holds the blocks below this, but the unheld: the blind
+    // peer stores only from the hold's start, so one behind it would keep
+    // `uploaded` (and the link) short of the length for as long as it is unheld.
+    let floor = rec.length
+    const unheld = unheldOf(rec)
     for (const r of recipients.filter(r => !rec.sticky.includes(r))) {
       delivered = Math.min(delivered, has(r, rec.need[r]) ? rec.length : (rec.known[r] || 0))
-      floor = Math.min(floor, rec.known[r] || 0)
+      if (!unheld.includes(r)) floor = Math.min(floor, rec.known[r] || 0)
     }
     const entry = (rec.registered || rec.dirty) ? await this._entry(rec) : this.m.sync.entry(rec.core)
     const uploaded = this.client && entry ? Math.min(this.client.heldLength(entry.core, floor), rec.length) : 0
@@ -363,7 +367,7 @@ class Delivery {
     // The blind peer serves only the recipients its hold lists: blocks an
     // unheld one lacks aren't Sent.
     let held = uploaded
-    for (const r of unheldOf(rec)) held = Math.min(held, rec.known[r] || 0)
+    for (const r of unheld) held = Math.min(held, rec.known[r] || 0)
     const sent = Math.max(delivered, held)
     const changed = delivered > rec.delivered || sent > rec.sent
     rec.delivered = Math.max(rec.delivered, delivered)
