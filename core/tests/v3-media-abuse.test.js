@@ -50,6 +50,56 @@ test('a record naming a conversation core is never deleted or purged with the ch
   assert.ok(b.messenger.sync.entry(writer.key))
 })
 
+test('count: past a member\'s photos for the day, a descriptor makes no record; the person can still ask for it', async t => {
+  const { a, b, conv } = await setup(t, { bOpts: { media: { maxPhotos: 2 } } })
+  const bIn = inbox(b.messenger)
+  for (let i = 0; i < 3; i++) {
+    const { bytes, meta } = JPEG(20 * 1000)
+    await a.messenger.media.send(conv, bytes, meta)
+  }
+  await until(() => bIn.filter(m => m.body.media).length === 3, { what: 'three descriptors' })
+  const refs = bIn.filter(m => m.body.media).map(refOf)
+  await untilState(b, conv, refs[0], 'ready')
+  await untilState(b, conv, refs[1], 'ready')
+  const third = await statusOf(b, conv, refs[2])
+  assert.deepEqual([third.state, third.reason], ['over-budget', 'count'])
+  assert.equal(b.messenger.media.records.map.size, 2, 'no record past the count')
+  await assert.rejects(b.messenger.media.fetch(conv, refs[2]), (err) => err.code === 'MEDIA_NOT_READY')
+  await b.messenger.media.download(conv, refs[2], { force: true })
+  await untilState(b, conv, refs[2], 'ready')
+})
+
+test('budget: concurrent charges for one member never pass the budget together', async t => {
+  const { a, b, conv } = await setup(t, { bOpts: { media: { budget: 50 } } })
+  const M = b.messenger.media
+  const results = await Promise.all([M.reserve(conv, a.hex, { bytes: 40 }), M.reserve(conv, a.hex, { bytes: 40 })])
+  assert.deepEqual(results.sort(), [false, true])
+  assert.equal(await M.reserve(conv, a.hex, { bytes: 40, force: true }), true, 'the person can go past it')
+})
+
+test('retries: bounded, woken only by the sender, and a future timestamp is clamped', async t => {
+  const { a, b, conv } = await setup(t)
+  const { core, descriptor } = await forged(a, conv, fx.jpeg(10, 10, 3000), {}, { serve: false })
+  t.after(() => core.close())
+  const ref = { from: a.hex, ts: Date.now() + 365 * 24 * 60 * 60 * 1000, media: descriptor }
+  await untilState(b, conv, ref, 'unavailable')
+  const M = b.messenger.media
+  const rec = M.records.get(descriptor.core.key)
+  assert.ok(rec.ts <= Date.now(), 'a sender can\'t date a photo past expiry')
+  const queued = () => M.in.queue.includes(rec) || M.in.active.has(rec.core)
+
+  rec.nextAt = 0
+  const state = b.messenger.conversation(conv)
+  M.in.onPeer(state, { identity: 'ee'.repeat(32) })
+  assert.ok(!queued(), 'someone else connecting is not the sender')
+  rec.attempts = MAX_ATTEMPTS
+  M.in.tick()
+  M.in.onPeer(state, { identity: a.hex })
+  assert.ok(!queued(), 'past its attempts only the person wakes it')
+  await M.download(conv, ref)
+  assert.ok(queued() || rec.attempts > MAX_ATTEMPTS)
+})
+
 test('a dead upload link is reopened, not held with its slot forever', async t => {
   const { a, b, conv, skew } = await setup(t)
   await goOffline(a, b, conv, skew)

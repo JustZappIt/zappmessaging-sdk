@@ -25,9 +25,12 @@
  *    acked through the ack queue, so the blind peer can clear it.
  *
  * Nobody serving it is 'unavailable', retried with a growing delay, at once
- * when someone in the conversation connects, and on download(). Not
- * fetched within RETENTION_MS of the message (the blind peer's 30-day cap)
- * it is 'expired'.
+ * when its sender connects, and on download(); after MAX_ATTEMPTS tries only
+ * download() wakes it, so a member's descriptors for cores nobody serves
+ * can't keep the two media links busy for 30 days. Not fetched within
+ * RETENTION_MS of the message (the blind peer's 30-day cap) it is
+ * 'expired'. The message's time is the sender's word: one in the future
+ * counts as now.
  */
 
 const b4a = require('b4a')
@@ -37,7 +40,9 @@ const media = require('./media')
 
 const MAX_ACTIVE = 2
 const POLL_MS = 100
-const RETRY_MS = [30 * 1000, 2 * 60 * 1000, 10 * 60 * 1000, 30 * 60 * 1000, 2 * 60 * 60 * 1000]
+const HOUR_MS = 60 * 60 * 1000
+const RETRY_MS = [30 * 1000, 2 * 60 * 1000, 10 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR_MS, 6 * HOUR_MS, 24 * HOUR_MS]
+const MAX_ATTEMPTS = 12
 const SETTLED = new Set(['ready', 'failed', 'invalid', 'expired', 'removed'])
 
 class MediaDownloads {
@@ -47,6 +52,7 @@ class MediaDownloads {
     this.m = M.m
     this.active = new Set() // core hex
     this.running = new Set() // their promises, for close()
+    this._tracking = new Map() // core hex -> track() in progress
     this.queue = []
     this.cores = new Map() // core hex -> open session (while downloading)
     this.links = new Map() // core hex -> { link, release }
@@ -57,10 +63,20 @@ class MediaDownloads {
   /**
    * The record of a photo `from` sent in a conversation, made (and its
    * download started) the first time it is seen. Throws MEDIA_INVALID for
-   * a descriptor that fails its checks.
+   * a descriptor that fails its checks, and MEDIA_OVER_BUDGET past the
+   * sender's photos for the day (unless `force`: the person asked).
    */
-  async track (conversationId, from, ts, descriptor) {
+  async track (conversationId, from, ts, descriptor, { force = false } = {}) {
     const d = media.verifyDescriptor(descriptor, from, conversationId)
+    // One at a time per core: the message event and the app's status() see
+    // a new photo together, and must not make two records or charge twice.
+    const run = (this._tracking.get(d.core.key) || Promise.resolve()).catch(() => {}).then(() => this._track(conversationId, from, ts, d, force))
+    this._tracking.set(d.core.key, run)
+    run.catch(() => {}).then(() => { if (this._tracking.get(d.core.key) === run) this._tracking.delete(d.core.key) })
+    return run
+  }
+
+  async _track (conversationId, from, ts, d, force) {
     const existing = this.M.records.get(d.core.key)
     if (existing) {
       if (existing.dir !== 'in' || existing.conv !== conversationId || existing.from !== from || existing.id !== d.id || existing.key !== d.key) {
@@ -71,6 +87,11 @@ class MediaDownloads {
     if (this.m.sync.entry(d.core.key)) throw media.mediaError('MEDIA_INVALID', 'media: the core is a conversation core')
     const state = this.m.states.get(conversationId)
     if (!state || state.deleted) throw media.mediaError('NOT_FOUND', 'v3: unknown conversation ' + conversationId)
+    if (!await this.M.reserve(conversationId, from, { photos: 1, force })) {
+      throw media.mediaError('MEDIA_OVER_BUDGET', 'media: past this member\'s photos for today')
+    }
+    if (state.deleted || this.M.closed) throw media.mediaError('NOT_FOUND', 'v3: unknown conversation ' + conversationId)
+    const now = this.m.now()
     const rec = {
       dir: 'in',
       conv: conversationId,
@@ -84,7 +105,7 @@ class MediaDownloads {
       blocks: media.blockCount(d.size),
       key: d.key,
       held: !!d.held,
-      ts: Number.isSafeInteger(ts) && ts >= 0 ? ts : this.m.now(),
+      ts: Number.isSafeInteger(ts) && ts >= 0 ? Math.min(ts, now) : now,
       state: 'pending',
       reason: null,
       done: 0,
@@ -108,7 +129,7 @@ class MediaDownloads {
       this._settle(rec, 'expired').catch(err => this.m.emit('warning', err))
       return
     }
-    if (!force && rec.nextAt && this.m.now() < rec.nextAt) return
+    if (!force && (rec.attempts >= MAX_ATTEMPTS || (rec.nextAt && this.m.now() < rec.nextAt))) return
     if (!this.M.allowed()) return
     this.queue.push(rec)
     this._pump()
@@ -123,9 +144,10 @@ class MediaDownloads {
     this.schedule(rec, { force: true })
   }
 
-  /** Someone in the conversation connected: they may be the sender. */
-  onPeer (state) {
+  /** Someone in the conversation connected: their photos may come now (nobody else serves them). */
+  onPeer (state, peer) {
     for (const rec of this.M.records.of(state.id, 'in')) {
+      if (rec.from !== peer.identity) continue
       if (rec.state === 'unavailable' || rec.state === 'pending') {
         rec.nextAt = 0
         this.schedule(rec)
@@ -199,14 +221,13 @@ class MediaDownloads {
 
   async _download (rec) {
     if (!rec.reserved) {
-      if (!rec.forced && await this.M.overBudget(rec.conv, rec.from, rec.size)) {
+      if (!await this.M.reserve(rec.conv, rec.from, { bytes: rec.size, force: rec.forced })) {
         rec.state = 'over-budget'
         await this.M.records.put(rec)
         this.M.changed(rec)
         return
       }
       rec.reserved = true
-      await this.M.spend(rec.conv, rec.from, rec.size)
     }
     rec.state = 'downloading'
     rec.reason = null
@@ -378,4 +399,4 @@ class MediaDownloads {
   }
 }
 
-module.exports = { MediaDownloads, MAX_ACTIVE, RETRY_MS }
+module.exports = { MediaDownloads, MAX_ACTIVE, MAX_ATTEMPTS, RETRY_MS }

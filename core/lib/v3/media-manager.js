@@ -42,10 +42,12 @@
  * connection), and unfinished photos show 'paused'. Ready photos stay
  * readable: they are on this device.
  *
- * Budget: what one member may make us download in one conversation,
- * BYTE_BUDGET per BUDGET_WINDOW_MS, separate from the text budget
- * (core-sync.js). Past it, their photos wait as 'over-budget' until the
- * person asks for one (download with force) or the window turns.
+ * Budget: per member per conversation per BUDGET_WINDOW_MS, at most
+ * BYTE_BUDGET downloaded (apart from core-sync.js's text budget) and
+ * MAX_PHOTOS descriptors tracked (each is a record, a download try and
+ * retries here, for a few hundred bytes of the sender's text). Past either,
+ * photos wait as 'over-budget' (reason 'count': no record is kept) until
+ * the person asks for one (download with force) or the window turns.
  *
  * Storage: media cores live in the messenger's Corestore, so the browser
  * seals them at rest with everything else (M6). Deleting a conversation
@@ -66,6 +68,7 @@ const SPENT_PREFIX = 'v3/media-spent/'
 const DAY_MS = 24 * 60 * 60 * 1000
 const RETENTION_MS = 30 * DAY_MS
 const BYTE_BUDGET = 64 * 1024 * 1024
+const MAX_PHOTOS = 256
 const BUDGET_WINDOW_MS = DAY_MS
 const MAX_LINKS = 2
 
@@ -143,12 +146,15 @@ class MediaManager {
    * @param {Object} [o]
    * @param {() => boolean} [o.allowed] whether media may travel now (false on the private route)
    * @param {number} [o.budget] bytes per member per conversation per window
+   * @param {number} [o.maxPhotos] photos tracked per member per conversation per window
    */
-  constructor (m, { allowed = () => true, budget = BYTE_BUDGET, budgetWindowMs = BUDGET_WINDOW_MS, retentionMs = RETENTION_MS, maxLinks = MAX_LINKS, ...timing } = {}) {
+  constructor (m, { allowed = () => true, budget = BYTE_BUDGET, maxPhotos = MAX_PHOTOS, budgetWindowMs = BUDGET_WINDOW_MS, retentionMs = RETENTION_MS, maxLinks = MAX_LINKS, ...timing } = {}) {
     this.m = m
     this.kv = m.kv
     this._allowed = allowed
     this.budget = budget
+    this.maxPhotos = maxPhotos
+    this._meters = new Map() // conversation -> the last budget charge, so charges run one at a time
     this.budgetWindowMs = budgetWindowMs
     this.retentionMs = retentionMs
     Object.assign(this, DEFAULTS, timing)
@@ -202,6 +208,7 @@ class MediaManager {
       rec = await this._resolve(conversationId, ref)
     } catch (err) {
       if (err.code === 'MEDIA_INVALID') return { ref: refKey(ref), direction: null, state: 'invalid', reason: 'descriptor', done: 0, total: 0 }
+      if (err.code === 'MEDIA_OVER_BUDGET') return overCount(ref)
       if (err.code !== 'NOT_FOUND') throw err
       rec = null // a conversation not on this device (deleted)
     }
@@ -209,7 +216,9 @@ class MediaManager {
   }
 
   async fetch (conversationId, ref) {
-    const rec = await this._resolve(conversationId, ref)
+    const rec = await this._resolve(conversationId, ref).catch(err => {
+      throw err.code === 'MEDIA_OVER_BUDGET' ? media.mediaError('MEDIA_NOT_READY', 'media: not downloaded') : err
+    })
     if (!rec) throw media.mediaError('MEDIA_GONE', 'media: not on this device')
     if (rec.state === 'removed') throw media.mediaError('MEDIA_GONE', 'media: removed from this device')
     const bytes = rec.dir === 'out' ? await this.out.read(rec) : await this.in.read(rec)
@@ -217,7 +226,11 @@ class MediaManager {
   }
 
   async download (conversationId, ref, { force = false } = {}) {
-    const rec = await this._resolve(conversationId, ref)
+    const rec = await this._resolve(conversationId, ref, { force }).catch(err => {
+      if (err.code === 'MEDIA_OVER_BUDGET') return 'count'
+      throw err
+    })
+    if (rec === 'count') return overCount(ref)
     if (!rec || rec.dir !== 'in') return null
     this.in.download(rec, { force })
     return this.view(rec)
@@ -294,6 +307,7 @@ class MediaManager {
     if (!descriptor || this.closed) return
     this.in.track(conversationId, from, ts, descriptor).catch(err => {
       if (err.code === 'MEDIA_INVALID') this.m.emit('media', { conversationId, ref: refKey({ media: descriptor }), direction: 'in', state: 'invalid', reason: 'descriptor', done: 0, total: 0 })
+      else if (err.code === 'MEDIA_OVER_BUDGET') this.m.emit('media', { conversationId, ...overCount({ media: descriptor }) })
       else this.m.emit('warning', err)
     })
   }
@@ -301,7 +315,7 @@ class MediaManager {
   onPeer (state, peer) {
     if (!this.allowed()) return
     this.out.onPeer(state, peer)
-    this.in.onPeer(state)
+    this.in.onPeer(state, peer)
   }
 
   tick () {
@@ -399,20 +413,32 @@ class MediaManager {
     return bytes
   }
 
-  /** Whether `size` more bytes from `member` would take them past their budget in this window. */
-  async overBudget (conv, member, size) {
-    const entry = ((await this.kv.get(SPENT_PREFIX + conv)) || {})[member]
-    const spent = entry && this.m.now() - entry.since < this.budgetWindowMs ? entry.bytes : 0
-    return spent + size > this.budget
-  }
-
-  async spend (conv, member, size) {
-    const all = (await this.kv.get(SPENT_PREFIX + conv)) || {}
-    const now = this.m.now()
-    const entry = all[member] && now - all[member].since < this.budgetWindowMs ? all[member] : { since: now, bytes: 0 }
-    entry.bytes += size
-    all[member] = entry
-    await this.kv.put(SPENT_PREFIX + conv, all)
+  /**
+   * Charge `member` in `conv` for this window: `bytes` downloaded and
+   * `photos` tracked. Resolves false, charging nothing, when that would take
+   * them past the budget or the count, unless `force` (the person asked).
+   * One charge at a time per conversation, so two can't both pass.
+   */
+  reserve (conv, member, { bytes = 0, photos = 0, force = false } = {}) {
+    const run = (this._meters.get(conv) || Promise.resolve()).then(async () => {
+      const all = (await this.kv.get(SPENT_PREFIX + conv)) || {}
+      const now = this.m.now()
+      const prev = all[member]
+      const entry = prev && now - prev.since < this.budgetWindowMs
+        ? { since: prev.since, bytes: prev.bytes || 0, photos: prev.photos || 0 }
+        : { since: now, bytes: 0, photos: 0 }
+      const over = (bytes > 0 && entry.bytes + bytes > this.budget) || (photos > 0 && entry.photos + photos > this.maxPhotos)
+      if (over && !force) return false
+      entry.bytes += bytes
+      entry.photos += photos
+      all[member] = entry
+      await this.kv.put(SPENT_PREFIX + conv, all)
+      return true
+    })
+    const tail = run.catch(() => {})
+    this._meters.set(conv, tail)
+    tail.then(() => { if (this._meters.get(conv) === tail) this._meters.delete(conv) })
+    return run
   }
 
   sleep (ms) {
@@ -421,7 +447,7 @@ class MediaManager {
 
   // ── Internals ──────────────────────────────────────────────────────────────
 
-  async _resolve (conversationId, ref) {
+  async _resolve (conversationId, ref, { force = false } = {}) {
     if (typeof ref === 'string') {
       const rec = this.records.get(ref.toLowerCase())
       return rec && rec.conv === conversationId ? rec : null
@@ -433,16 +459,14 @@ class MediaManager {
       const rec = this.records.get(d.core.key)
       return rec && rec.dir === 'out' && rec.conv === conversationId ? rec : null
     }
-    return this.in.track(conversationId, from, ref.ts, ref.media)
+    return this.in.track(conversationId, from, ref.ts, ref.media, { force })
   }
 
   /**
    * Whether a photo's core is its own to delete: ours, or one this device
-   * opened empty for it (media-in.js `opened`). Not a core the descriptor
-   * named that the store already held ('invalid', never opened), nor one
-   * that is now a conversation core (named as a photo before this device
-   * knew it as one): a member can name any core it signs for, and deleting
-   * or pruning the photo must not purge it.
+   * opened empty for it (media-in.js `opened`). A member can name any core
+   * it signs for: not one the store already held ('invalid', never opened),
+   * nor one that is now a conversation core.
    */
   _owns (rec) {
     return (rec.dir === 'out' || rec.opened === true) && !this.m.sync.entry(rec.core)
@@ -460,10 +484,15 @@ function minKnown (rec) {
   return Math.min(...rec.recipients.map(r => rec.known[r] || 0))
 }
 
+/** A photo past its sender's count for the day: tracked only if the person asks (download with force). */
+function overCount (ref) {
+  return { ref: refKey(ref), direction: 'in', state: 'over-budget', reason: 'count', done: 0, total: 0 }
+}
+
 function refKey (ref) {
   if (typeof ref === 'string') return ref
   const key = ref && ref.media && ref.media.core && ref.media.core.key
   return typeof key === 'string' ? key.toLowerCase() : null
 }
 
-module.exports = { MediaManager, RETENTION_MS, BYTE_BUDGET, BUDGET_WINDOW_MS, MAX_LINKS }
+module.exports = { MediaManager, RETENTION_MS, BYTE_BUDGET, MAX_PHOTOS, BUDGET_WINDOW_MS, MAX_LINKS }
