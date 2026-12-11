@@ -269,6 +269,7 @@ class MediaDownloads {
   /** Fetch every block: 'complete', 'mismatch', 'unavailable', 'busy' or 'stopped'. */
   async _fetch (rec, core) {
     const M = this.M
+    if (!M.allowed()) return 'stopped' // before the core goes on any connection
     const session = () => this.m.sessions.get(rec.conv)
     session()?.forEachPeer(p => M.attach(core, p.conn))
     let phase = 'direct'
@@ -295,7 +296,7 @@ class MediaDownloads {
         if (idle >= (peers ? M.directMs : 0)) {
           if (!this.client) return 'unavailable'
           const opened = await this._link(rec, core)
-          if (opened === 'busy') return 'busy'
+          if (opened === 'busy' || opened === 'stopped') return opened
           if (!opened) return 'unavailable'
           phase = 'blind'
           since = this.m.now()
@@ -325,6 +326,11 @@ class MediaDownloads {
     if (this.links.get(rec.core) !== slot || rec.dropped) {
       slot.link.close().catch(() => {})
       return false
+    }
+    if (!this.M.allowed()) { // the route turned private while it opened
+      this._dropLink(rec.core)
+      slot.link.close().catch(() => {})
+      return 'stopped'
     }
     core.replicate(slot.link.stream)
     return true

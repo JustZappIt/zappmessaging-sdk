@@ -79,6 +79,34 @@ test('a dead upload link is reopened, not held with its slot forever', async t =
   await until(() => a.messenger.media.slots.used === 0, { what: 'slots released' })
 })
 
+test('private route turned on during the hold: no link opens, and the send resumes after', async t => {
+  let allowed = true
+  const { h, a, b, conv, skew } = await setup(t, { aOpts: { media: { allowed: () => allowed } } })
+  await goOffline(a, b, conv, skew)
+  const added = []
+  const client = a.messenger.blind
+  const connect = client.connect.bind(client)
+  client.connect = async (keyPair) => {
+    const link = await connect(keyPair)
+    return { ...link, addCore: (key) => { added.push(b4a.toString(key, 'hex')); return link.addCore(key) } }
+  }
+  const post = h.blind.post.bind(h.blind)
+  h.blind.post = async (route, body) => {
+    const out = await post(route, body)
+    if (route === 'v3/blind/hold' && body.tokens.length) allowed = false
+    return out
+  }
+  const { bytes, meta } = JPEG()
+  const sent = await a.messenger.media.send(conv, bytes, meta)
+  await until(() => !allowed, { what: 'the hold' })
+  await tick(1500)
+  assert.ok(!added.includes(sent.ref), 'nothing uploaded on the private route')
+  assert.equal(a.messenger.media.out.links.size, 0)
+  assert.equal((await statusOf(a, conv, sent.ref)).state, 'paused')
+  allowed = true
+  await untilState(a, conv, sent.ref, 'sent')
+})
+
 test('delete during a download: the chat goes, and the media core with it', async t => {
   const { a, b, conv } = await setup(t)
   const { core, descriptor } = await forged(a, conv, fx.jpeg(640, 480, 100 * 1000), {}, { serve: false })

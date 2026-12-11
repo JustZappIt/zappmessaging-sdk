@@ -379,7 +379,8 @@ class MediaUploads {
   }
 
   async _upload (rec, core) {
-    if (rec.dropped) return
+    // The route can turn private while the hold (and its proof of work) runs.
+    if (rec.dropped || !this.M.allowed()) return
     // A link whose stream has gone (the relay link dropped) never comes back
     // by itself, and would keep its slot: close it, and open a fresh one.
     const open = this.links.get(rec.core)
@@ -397,8 +398,9 @@ class MediaUploads {
       this.m.emit('warning', err)
       return
     }
-    if (rec.dropped || this.links.get(rec.core) !== slot) {
-      slot.link.close().catch(() => {})
+    if (rec.dropped || !this.M.allowed() || this.links.get(rec.core) !== slot) {
+      if (this.links.get(rec.core) === slot) await this._closeLink(rec.core)
+      else slot.link.close().catch(() => {})
       return
     }
     this.client.watch(core)
