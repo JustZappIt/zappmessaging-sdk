@@ -224,7 +224,9 @@ class GroupLinks {
       if (!found) throw new Error('v3: no such join request')
       const { link, request } = found
       const state = this.m._owned(link.conv)
-      if (state.isMember(request.from) || state.pending.has(request.from)) {
+      // Already pending is sent again: an earlier approve may have stopped
+      // after addPending, with its deposit failed.
+      if (state.isMember(request.from)) {
         await this._remove(link, request.id)
         return { conversationId: link.conv, member: request.from }
       }

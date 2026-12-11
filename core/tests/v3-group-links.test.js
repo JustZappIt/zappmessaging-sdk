@@ -197,7 +197,7 @@ test('links: a forged approval is held as a stranger\'s invite; the real one ope
   assert.ok(joiner.messenger.conversation(conv), 'the genuine approval opens')
 })
 
-test('links: an approval opens once; replayed later it is a stranger\'s invite again', { timeout: 60000 }, async (t) => {
+test('links: a failed approve can be retried; an approval opens once; replayed later it is a stranger\'s invite again', { timeout: 60000 }, async (t) => {
   const h = await createHarness()
   t.after(() => h.teardown())
   const owner = await h.createPeer()
@@ -206,6 +206,12 @@ test('links: an approval opens once; replayed later it is a stranger\'s invite a
   const link = await owner.messenger.links.create(conv)
   const req = await joiner.messenger.links.request(link.token)
   await owner.messenger.drainMailbox()
+  // The first try's deposit fails after the joiner became pending: approving again still sends it.
+  const deposit = owner.messenger.mailbox.deposit
+  owner.messenger.mailbox.deposit = async () => { throw new Error('offline') }
+  await assert.rejects(owner.messenger.links.approve(req.id), /offline/)
+  owner.messenger.mailbox.deposit = deposit
+  assert.ok(owner.messenger.conversation(conv).pending.has(joiner.hex))
   const mark = depositsTo(h, joiner.identity.publicKey).length
   await owner.messenger.links.approve(req.id)
   const approval = depositsTo(h, joiner.identity.publicKey)[mark]
