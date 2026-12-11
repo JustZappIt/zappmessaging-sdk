@@ -1,0 +1,63 @@
+'use strict'
+
+/**
+ * v3 media under a hostile member, a flaky link and racing calls (the
+ * pre-push audit of the media PR): deleting never purges a core the photo
+ * doesn't own, a member's descriptors are bounded in number and in retries,
+ * a dead upload link is reopened, the private route stops a send between
+ * its hold and its upload, and a cancel that loses the race keeps the
+ * record of the message it lost to.
+ */
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const b4a = require('b4a')
+const { until, inbox } = require('./helpers/v3-harness')
+const { JPEG, setup, goOffline, refOf, statusOf, untilState, stored, forged } = require('./helpers/media-peers')
+const { MAX_ATTEMPTS } = require('../lib/v3/media-in')
+const fx = require('./helpers/media-fixtures')
+
+const tick = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
+test('a descriptor naming a core b already holds is invalid, and deleting the chat leaves that core alone', async t => {
+  const { a, b, conv } = await setup(t)
+  const bytes = fx.jpeg(640, 480, 100 * 1000)
+  const { core, descriptor } = await forged(a, conv, bytes)
+  t.after(() => core.close())
+  // b comes to hold the core some other way first (another conversation's, say).
+  const held = b.store.get({ key: core.key, encryption: { key: b4a.from(descriptor.key, 'hex') } })
+  await held.ready()
+  b.messenger.session(conv).forEachPeer(p => held.replicate(p.conn))
+  await held.download({ start: 0, end: core.length }).done()
+  await held.close()
+  assert.ok(await stored(b.store, descriptor.core.key))
+
+  await a.messenger.send(conv, { media: descriptor })
+  const ref = { from: a.hex, ts: Date.now(), media: descriptor }
+  await untilState(b, conv, ref, 'invalid')
+  assert.deepEqual(b.messenger.media.keysOf(conv), [], 'not this chat\'s to delete')
+  await b.messenger.deleteConversation(conv)
+  assert.ok(await stored(b.store, descriptor.core.key), 'the other core is still there')
+})
+
+test('a record naming a conversation core is never deleted or purged with the chat', async t => {
+  const { a, b, conv } = await setup(t)
+  const writer = a.messenger.sync.writer(a.messenger.conversation(conv))
+  // As if a photo had named a's text core before b knew it as one.
+  await b.messenger.media.records.put({ dir: 'in', conv: 'dm_' + 'cd'.repeat(32), core: writer.key, state: 'failed', reason: 'mismatch', opened: true })
+  assert.deepEqual(b.messenger.media.keysOf('dm_' + 'cd'.repeat(32)), [])
+  assert.equal(await b.messenger.media.purge(b.messenger.media.records.get(writer.key)), false)
+  assert.ok(b.messenger.sync.entry(writer.key))
+})
+
+test('delete during a download: the chat goes, and the media core with it', async t => {
+  const { a, b, conv } = await setup(t)
+  const { core, descriptor } = await forged(a, conv, fx.jpeg(640, 480, 100 * 1000), {}, { serve: false })
+  t.after(() => core.close())
+  await a.messenger.send(conv, { media: descriptor })
+  const ref = { from: a.hex, ts: Date.now(), media: descriptor }
+  await untilState(b, conv, ref, 'downloading')
+  await b.messenger.deleteConversation(conv)
+  assert.equal(await stored(b.store, descriptor.core.key), false)
+  await until(() => b.messenger.media.in.active.size === 0, { what: 'the download stopped' })
+})

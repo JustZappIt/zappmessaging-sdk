@@ -327,9 +327,9 @@ class MediaManager {
     return this.out.stop(conversationId)
   }
 
-  /** Every media core key of a conversation, for deleting it. */
+  /** Every media core key of a conversation, for deleting it: only cores its photos own (see _owns). */
   keysOf (conversationId) {
-    return this.records.of(conversationId).map(r => r.core)
+    return this.records.of(conversationId).filter(r => this._owns(r)).map(r => r.core)
   }
 
   /** Forget a deleted conversation's records (its cores are purged by then). */
@@ -366,9 +366,9 @@ class MediaManager {
     core.replicate(conn)
   }
 
-  /** Delete a media core's storage (all its sessions must be closed). Never a conversation core. */
+  /** Delete a media core's storage (all its sessions must be closed). Only a core the photo owns. */
   async purge (rec) {
-    if (this.m.sync.entry(rec.core)) return false
+    if (!this._owns(rec)) return false
     const dk = hcrypto.discoveryKey(b4a.from(rec.core, 'hex'))
     try {
       return await this.m.deletion.purgeCore(dk)
@@ -434,6 +434,18 @@ class MediaManager {
       return rec && rec.dir === 'out' && rec.conv === conversationId ? rec : null
     }
     return this.in.track(conversationId, from, ref.ts, ref.media)
+  }
+
+  /**
+   * Whether a photo's core is its own to delete: ours, or one this device
+   * opened empty for it (media-in.js `opened`). Not a core the descriptor
+   * named that the store already held ('invalid', never opened), nor one
+   * that is now a conversation core (named as a photo before this device
+   * knew it as one): a member can name any core it signs for, and deleting
+   * or pruning the photo must not purge it.
+   */
+  _owns (rec) {
+    return (rec.dir === 'out' || rec.opened === true) && !this.m.sync.entry(rec.core)
   }
 
   _own (conversationId, ref) {
