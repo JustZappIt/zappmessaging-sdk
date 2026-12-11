@@ -13,6 +13,9 @@
  *   key. Only once the blind peer holds every block does the descriptor go
  *   out (marked `held`), so nobody is ever shown a photo that is nowhere to
  *   be fetched. Until then the send can be cancelled, and nobody saw it.
+ *   The hold lists every recipient, not only the absent ones: at 'sent' we
+ *   stop serving the photo, so one online now but slow to fetch (a sleeping
+ *   tab) fetches it there too, and the blind peer keeps it until they ack.
  * - 30 s after the descriptor (CHECK_MS, as for text), any recipient we
  *   haven't seen fetch every block over a direct connection is added to the
  *   hold, and the core uploaded if it wasn't.
@@ -32,7 +35,7 @@
 const b4a = require('b4a')
 const hcrypto = require('hypercore-crypto')
 const sodium = require('sodium-universal')
-const { signHold, budgetFor } = require('./hold')
+const { signHold, budgetFor, MAX_TOKENS } = require('./hold')
 const { ackToken, tokenHash } = require('./ack-tokens')
 const { BlindPeerClient } = require('./blind-peer-client')
 const media = require('./media')
@@ -86,6 +89,7 @@ class MediaUploads {
     const recipients = state.order.filter(r => r !== this.m.self)
     const view = this.m.views.get(conversationId)
     const absent = recipients.filter(r => !view || view.fallback || !view.isOnline(r))
+    const held = this.client && absent.length ? [...absent, ...recipients.filter(r => !absent.includes(r))] : []
     const rec = {
       dir: 'out',
       conv: conversationId,
@@ -104,7 +108,7 @@ class MediaUploads {
       message: null,
       recipients,
       known: {},
-      pending: this.client ? absent : [],
+      pending: held,
       registered: false,
       dirty: !!this.client && absent.length > 0,
       lastSeq: 0,
@@ -357,7 +361,8 @@ class MediaUploads {
     }
     const seq = Math.max(this.m.now(), rec.lastSeq + 1)
     const coreKey = b4a.from(rec.core, 'hex')
-    const tokens = rec.pending.map(r => tokenHash(ackToken(this.m.identity, r, coreKey)))
+    // A hold lists at most MAX_TOKENS: the absent come first (send()).
+    const tokens = rec.pending.slice(0, MAX_TOKENS).map(r => tokenHash(ackToken(this.m.identity, r, coreKey)))
     const budget = rec.pending.length ? budgetFor(core.byteLength) : 0
     const body = signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget, tokens })
     rec.holding = seq

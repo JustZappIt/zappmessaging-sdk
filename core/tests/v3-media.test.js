@@ -314,11 +314,12 @@ test('delete while held: the media core\'s hold is released', async t => {
   assert.equal(await stored(a.store, sent.ref), false)
 })
 
-test('group: the online member fetches directly, only the absent one is held for', async t => {
+test('group: once one member is absent the photo is held for everyone, so a member online at the send who fetches late still gets it', async t => {
   const h = await createHarness({ blindPeer: true })
   t.after(() => h.teardown())
+  let bAwake = false // b's tab sleeps: online in the view, fetching nothing
   const owner = await h.createPeer()
-  const b = await h.createPeer()
+  const b = await h.createPeer({ media: { allowed: () => bAwake } })
   const c = await h.createPeer()
   await Promise.all([owner.started(), b.started(), c.started()])
   const conv = await owner.messenger.createGroup({ name: 'photos', members: [b.hex, c.hex] })
@@ -334,14 +335,22 @@ test('group: the online member fetches directly, only the absent one is held for
   const { bytes, meta } = JPEG()
   const sent = await owner.messenger.media.send(conv, bytes, meta)
   await untilState(owner, conv, sent.ref, 'sent')
-  assert.deepEqual(mediaHolds(h, sent.ref)[0].tokens, [b4a.toString(tokenHash(ackToken(owner.identity, c.hex, b4a.from(sent.ref, 'hex'))), 'hex')])
+  const token = (r) => b4a.toString(tokenHash(ackToken(owner.identity, r.hex, b4a.from(sent.ref, 'hex'))), 'hex')
+  assert.deepEqual([...mediaHolds(h, sent.ref)[0].tokens].sort(), [token(b), token(c)].sort())
   await until(() => bIn.some(m => m.body.media), { what: 'b gets the descriptor' })
-  await untilState(b, conv, refOf(bIn.find(m => m.body.media)), 'ready')
 
+  // c comes back first, fetches it from the blind peer and acks it: b's token keeps it there.
   const c2 = await h.createPeer({ dir: c.dir, identity: c.identity, kv: cKv })
   const cIn = inbox(c2.messenger)
   await c2.messenger.catchUp()
   await until(() => cIn.some(m => m.body.media), { what: 'c gets the descriptor', timeout: 30000 })
   await untilState(c2, conv, refOf(cIn.find(m => m.body.media)), 'ready')
   assert.ok(b4a.equals((await c2.messenger.media.fetch(conv, refOf(cIn.find(m => m.body.media)))).bytes, bytes))
+  await until(() => h.blind.log.acks.some(x => x.core === sent.ref), { what: 'c acks', timeout: 30000 })
+  assert.ok(h.blind.records.has(sent.ref), 'still held for b')
+
+  bAwake = true
+  await untilState(b, conv, refOf(bIn.find(m => m.body.media)), 'ready')
+  assert.ok(b4a.equals((await b.messenger.media.fetch(conv, refOf(bIn.find(m => m.body.media)))).bytes, bytes))
+  await until(() => !h.blind.records.has(sent.ref), { what: 'purged once both acked', timeout: 30000 })
 })
