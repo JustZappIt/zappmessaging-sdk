@@ -128,11 +128,14 @@ test('tampered descriptors: a wrong size fetches nothing; a forged binding or a 
   const bytes = fx.jpeg(640, 480, 200 * 1000)
   const small = await forged(a, conv, bytes, { size: 100 * 1000 })
   t.after(() => small.core.close())
+  let uploaded = 0
+  small.core.on('upload', () => uploaded++)
   await a.messenger.send(conv, { media: small.descriptor })
   await until(() => bIn.some(m => m.body.media), { what: 'descriptor' })
   const ref = refOf(bIn.find(m => m.body.media))
   await untilState(b, conv, ref, 'failed')
   assert.equal((await statusOf(b, conv, ref)).done, 0)
+  assert.equal(uploaded, 0, 'not one block was fetched')
 
   // Signed by a, but claimed as c's: invalid, and no record is made.
   const c = hcrypto.keyPair()
@@ -237,6 +240,7 @@ test('unavailable, then expired: nobody serves it, and the retention window pass
   const old = await forged(a, conv, fx.jpeg(10, 10, 3000), {}, { serve: false })
   t.after(() => old.core.close())
   assert.equal((await statusOf(b, conv, { from: a.hex, ts: ts - 7000, media: old.descriptor })).state, 'expired')
+  assert.ok(!b.messenger.media.in.active.has(old.descriptor.core.key), 'no download was started')
   assert.equal(b.messenger.media.records.get(old.descriptor.core.key).opened, false)
 })
 

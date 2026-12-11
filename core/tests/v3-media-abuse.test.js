@@ -202,3 +202,24 @@ test('retry: a send whose core left the device stays failed', async t => {
   a.messenger.media.retry(conv, sent.ref)
   assert.deepEqual([rec.state, rec.reason], ['failed', 'gone'])
 })
+
+test('links: at most two media links at once, however many photos are on their way', async t => {
+  const { a, b, conv, skew } = await setup(t)
+  await goOffline(a, b, conv, skew)
+  const slots = a.messenger.media.slots
+  const acquire = slots.acquire.bind(slots)
+  let most = 0
+  slots.acquire = () => {
+    const release = acquire()
+    most = Math.max(most, slots.used)
+    return release
+  }
+  const refs = []
+  for (let i = 0; i < 4; i++) {
+    const { bytes, meta } = JPEG(400 * 1000)
+    refs.push((await a.messenger.media.send(conv, bytes, meta)).ref)
+  }
+  for (const ref of refs) await untilState(a, conv, ref, 'sent')
+  assert.ok(most >= 1 && most <= 2, 'at most two at once (saw ' + most + ')')
+})
+
