@@ -31,7 +31,7 @@ const { ConversationSession } = require('./session')
 const { CoreSync } = require('./core-sync')
 const { SealedMailbox } = require('./mailbox')
 const { PushCaps } = require('./push-caps')
-const { validateInvite, TYPES: INVITE } = require('./invites')
+const { validateInvite, TYPES: INVITE, MAX_GROUP_MEMBERS } = require('./invites')
 const { TYPES: RECORD, newMessageId, normalizeBinding } = require('./records')
 const { MemoryKV } = require('./memory-kv')
 const { BlindPeerClient } = require('./blind-peer-client')
@@ -528,6 +528,14 @@ class Messenger extends EventEmitter {
     if (state.coreEpoch(coreKey) !== state.epoch) return
     if (record.t === RECORD.RENAMED) return this.groups.onRenamed(state, record)
     if (record.t === RECORD.MEMBER_ADDED) {
+      // An owner on this SDK never goes past MAX_GROUP_MEMBERS (invite()),
+      // and its records never take a member's roster past it: one that would
+      // is from a broken or hostile owner. Past it, a hold can't list every
+      // recipient, and past 128 claims can't name every member.
+      if (!state.isMember(record.member) && state.members.size >= MAX_GROUP_MEMBERS) {
+        this.emit('warning', new Error('v3: group full, member_added ignored'))
+        return
+      }
       const added = state.addMember(record.member, { name: record.name })
       // The record names the core the member joined with. If we already know a
       // current core (an invite, the member itself, a next-core), that one is

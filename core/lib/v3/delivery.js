@@ -22,6 +22,19 @@
  * - Registering sends a signed `hold` with the token hashes of the pending
  *   recipients (hold.js, ack-tokens.js), then pushes the core over a link
  *   opened with a fresh key for this conversation.
+ * - A hold lists at most MAX_TOKENS (99) recipients, the blind peer's limit.
+ *   Owner and members keep a group to MAX_GROUP_MEMBERS (100), so at most 99
+ *   are pending, but a roster taken before members checked the cap may be
+ *   larger (claims carry up to 128). The hold lists the first
+ *   99 in the order they were registered; a listed recipient keeps its place
+ *   until it is released, so its acks at the blind peer stay valid. The rest
+ *   are `unheld`: they get the core live, from us or from any member holding
+ *   it, and take the next free places as listed ones are released (the hold
+ *   is sent again then).
+ *   While any are unheld, blocks they lack stay Sending…, not Sent, and each
+ *   'hold' event lists them (`unheld`), so the page can say so. A place frees
+ *   only when we see the listed recipient's own claim: acks at the blind peer
+ *   while we are offline don't free one, as only we can sign a hold.
  * - Each message pings the recipients not caught up who gave us a push
  *   capability, pending ones too: above 50, a random 50 drawn afresh for
  *   each message, across its append and its 30 s check (plan e, D7).
@@ -45,7 +58,7 @@ const b4a = require('b4a')
 const hcrypto = require('hypercore-crypto')
 const sodium = require('sodium-universal')
 const { ackToken, tokenHash } = require('./ack-tokens')
-const { signHold, budgetFor } = require('./hold')
+const { signHold, budgetFor, MAX_TOKENS } = require('./hold')
 const { BlindPeerClient } = require('./blind-peer-client')
 
 const RECORD_PREFIX = 'v3/delivery/'
@@ -58,6 +71,11 @@ const MAX_PINGS = 50
 const PING_COOLDOWN_MS = 2 * 60 * 1000
 const MAX_HOLD_FAILURES = 10
 const MAX_HOLD_RETRY_MS = 5 * 60 * 1000
+
+/** Pending recipients past the hold's MAX_TOKENS, which the blind peer doesn't serve. */
+const unheldOf = (rec) => rec.pending.slice(MAX_TOKENS)
+/** How far we uploaded the core to the blind peer; a record saved before `uploaded` existed falls back to Sent. */
+const uploadedOf = (rec) => rec.uploaded ?? rec.sent
 
 class Delivery {
   /**
@@ -332,13 +350,24 @@ class Delivery {
     // States. A removed member that must still get its removal record isn't
     // counted for Delivered: its claims are no longer read.
     let delivered = rec.length
-    let floor = rec.length // every recipient holds the blocks below this
+    // Every recipient holds the blocks below this, but the unheld: the blind
+    // peer stores only from the hold's start, so one behind it would keep
+    // `uploaded` (and the link) short of the length for as long as it is unheld.
+    let floor = rec.length
+    const unheld = unheldOf(rec)
     for (const r of recipients.filter(r => !rec.sticky.includes(r))) {
       delivered = Math.min(delivered, has(r, rec.need[r]) ? rec.length : (rec.known[r] || 0))
-      floor = Math.min(floor, rec.known[r] || 0)
+      if (!unheld.includes(r)) floor = Math.min(floor, rec.known[r] || 0)
     }
     const entry = (rec.registered || rec.dirty) ? await this._entry(rec) : this.m.sync.entry(rec.core)
-    const held = this.client && entry ? Math.min(this.client.heldLength(entry.core, floor), rec.length) : 0
+    const uploaded = this.client && entry ? Math.min(this.client.heldLength(entry.core, floor), rec.length) : 0
+    // Like Sent, kept across a reopen (the upload counts are in memory only),
+    // so a reopened tab doesn't upload again what the blind peer has.
+    rec.uploaded = Math.max(uploadedOf(rec), uploaded)
+    // The blind peer serves only the recipients its hold lists: blocks an
+    // unheld one lacks aren't Sent.
+    let held = uploaded
+    for (const r of unheld) held = Math.min(held, rec.known[r] || 0)
     const sent = Math.max(delivered, held)
     const changed = delivered > rec.delivered || sent > rec.sent
     rec.delivered = Math.max(rec.delivered, delivered)
@@ -350,7 +379,7 @@ class Delivery {
     if (rec.dirty && this.client) await this._syncHold(rec, state, entry)
     // Only while the blind peer lacks blocks: an idle link closes after
     // linkLingerMs, and reopening it on every tick churned fresh links.
-    else if (rec.registered && entry && this.client && rec.sent < rec.length) await this._upload(rec, entry)
+    else if (rec.registered && entry && this.client && uploadedOf(rec) < rec.length) await this._upload(rec, entry)
 
     await this._save(rec)
     if (changed) {
@@ -410,12 +439,13 @@ class Delivery {
       rec.dirty = false
       return
     }
-    // The first block some pending recipient lacks. It moves back when a
-    // recipient that holds less than the others is registered later.
+    // The first block some listed recipient lacks. It moves back when a
+    // recipient that holds less than the others is listed later.
+    const listed = rec.pending.slice(0, MAX_TOKENS)
     let start = rec.length
-    for (const r of rec.pending) start = Math.min(start, rec.known[r] || 0)
+    for (const r of listed) start = Math.min(start, rec.known[r] || 0)
     const seq = Math.max(this.now(), rec.lastSeq + 1)
-    const tokens = rec.pending.map(r => tokenHash(ackToken(this.m.identity, r, b4a.from(rec.core, 'hex'))))
+    const tokens = listed.map(r => tokenHash(ackToken(this.m.identity, r, b4a.from(rec.core, 'hex'))))
     const budget = budgetFor(entry.core.byteLength)
     const body = signHold(entry.core.keyPair, { seq, ts: this.now(), start, budget, tokens })
     rec.holding = seq
@@ -443,7 +473,7 @@ class Delivery {
     rec.retryAt = 0
     rec.dirty = false
     rec.registered = rec.pending.length > 0
-    this.m.emit('hold', { conversationId: rec.conv, coreKey: rec.core, recipients: rec.pending.slice(), start })
+    this.m.emit('hold', { conversationId: rec.conv, coreKey: rec.core, recipients: listed, unheld: unheldOf(rec), start })
     if (rec.registered) await this._upload(rec, entry)
   }
 
@@ -493,7 +523,7 @@ class Delivery {
       if (!slot.link) continue
       const busy = [...slot.cores].some(core => {
         const rec = this.records.get(core)
-        return rec && rec.registered && rec.sent < rec.length
+        return rec && rec.registered && uploadedOf(rec) < rec.length
       })
       if (busy) {
         slot.idleSince = 0
