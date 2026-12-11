@@ -118,7 +118,7 @@ class LinkSchedule {
       try {
         again = await this.read(id)
       } catch (err) {
-        this.onError(err)
+        try { this.onError(err) } catch (_) {} // a throwing 'warning' listener must not end the link's reads
       }
       if (again) this.add(id)
     })()

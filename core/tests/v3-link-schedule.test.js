@@ -175,6 +175,26 @@ test('link schedule: a failed read is tried at its next moment; a link done with
   assert.deepEqual(errors, ['offline'])
   assert.deepEqual(schedule.planned(), ['a'])
   await schedule.stop()
+
+  // An onError that throws (a 'warning' listener) neither ends the link's reads nor goes unhandled.
+  const unhandled = []
+  const onUnhandled = (err) => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  const throwing = new LinkSchedule({
+    read: async () => { throw new Error('offline') },
+    ids: async () => ['x'],
+    timers: clock.timers,
+    now: clock.now,
+    random: () => 0,
+    onError: () => { throw new Error('listener threw') }
+  })
+  await throwing.start()
+  await clock.advance(READ_MIN_MS)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  process.off('unhandledRejection', onUnhandled)
+  assert.deepEqual(unhandled, [])
+  assert.deepEqual(throwing.planned(), ['x'])
+  await throwing.stop()
 })
 
 test('link schedule: reads that came due during a suspension are not made at resume, each is drawn afresh', async () => {
