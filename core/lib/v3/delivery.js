@@ -23,9 +23,9 @@
  *   recipients (hold.js, ack-tokens.js), then pushes the core over a link
  *   opened with a fresh key for this conversation.
  * - A hold lists at most MAX_TOKENS (99) recipients, the blind peer's limit.
- *   More can be pending: only an owner on this SDK keeps a group to
- *   MAX_GROUP_MEMBERS (100), and members take the owner's `member_added`
- *   records as they come (claims carry up to 128). The hold lists the first
+ *   Owner and members keep a group to MAX_GROUP_MEMBERS (100), so at most 99
+ *   are pending, but a roster taken before members checked the cap may be
+ *   larger (claims carry up to 128). The hold lists the first
  *   99 in the order they were registered; a listed recipient keeps its place
  *   until it is released, so its acks at the blind peer stay valid. The rest
  *   are `unheld`: they get the core live, from us or from any member holding

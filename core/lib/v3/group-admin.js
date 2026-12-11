@@ -403,6 +403,9 @@ class GroupAdmin {
     if (invite.epoch === 0 && invite.conv && invite.conv !== own) return true
     const id = invite.conv || own
     if (m.states.has(id)) return true
+    // We are pending until we join, so an owner on this SDK lists at most
+    // MAX_GROUP_MEMBERS - 1 (invite()): with us, the group would be past it.
+    if (invite.members.length >= MAX_GROUP_MEMBERS && !invite.members.some(mem => mem.identity === m.self)) return true
     const state = new ConversationState({
       id, kind: 'group', secret: kdf.groupSecret(invite.groupId), self: m.self, owner: invite.owner, groupId: invite.groupId, name: invite.name
     })
