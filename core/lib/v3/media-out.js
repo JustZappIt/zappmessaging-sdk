@@ -132,8 +132,12 @@ class MediaUploads {
     rec.dropped = true // before the wait: an evaluation now never sends the descriptor
     await this._serial(rec, async () => {
       if (rec.message) {
-        // Its descriptor was already on its way when the cancel came.
+        // Its descriptor was already on its way when the cancel came. The
+        // evaluation that sent it saw `dropped` and saved nothing: save it
+        // now, or a reopened tab would send the descriptor again.
         rec.dropped = false
+        await this.M.records.put(rec)
+        this.M.changed(rec)
         throw media.mediaError('MEDIA_ALREADY_SENT', 'media: already sent')
       }
       const release = await this._releaseBody(rec)

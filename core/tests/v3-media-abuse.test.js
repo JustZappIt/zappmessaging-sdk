@@ -107,6 +107,29 @@ test('private route turned on during the hold: no link opens, and the send resum
   await untilState(a, conv, sent.ref, 'sent')
 })
 
+test('cancel that loses the race to the descriptor keeps the message on record', async t => {
+  const { a, conv } = await setup(t)
+  let open
+  const gate = new Promise(resolve => { open = resolve })
+  let entered = false
+  const send = a.messenger.send.bind(a.messenger)
+  a.messenger.send = async (id, body) => {
+    if (body.media) {
+      entered = true
+      await gate
+    }
+    return send(id, body)
+  }
+  const { bytes, meta } = JPEG()
+  const sent = await a.messenger.media.send(conv, bytes, meta)
+  await until(() => entered, { what: 'the descriptor on its way' })
+  const cancelling = a.messenger.media.cancel(conv, sent.ref)
+  open()
+  await assert.rejects(cancelling, (err) => err.code === 'MEDIA_ALREADY_SENT')
+  const saved = await a.kv.get('v3/media/' + sent.ref)
+  assert.ok(saved.message && saved.message.id, 'a reopened tab won\'t send it twice')
+})
+
 test('delete during a download: the chat goes, and the media core with it', async t => {
   const { a, b, conv } = await setup(t)
   const { core, descriptor } = await forged(a, conv, fx.jpeg(640, 480, 100 * 1000), {}, { serve: false })
