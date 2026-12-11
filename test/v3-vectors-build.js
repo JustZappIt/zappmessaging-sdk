@@ -21,6 +21,7 @@ const { ackToken, tokenHash } = require('../core/lib/v3/ack-tokens')
 const hold = require('../core/lib/v3/hold')
 const { validateInvite } = require('../core/lib/v3/invites')
 const linkWire = require('../core/lib/v3/link-wire')
+const media = require('../core/lib/v3/media')
 const { directConversationId } = kdf
 
 const hex = (buf) => b4a.toString(buf, 'hex')
@@ -40,7 +41,9 @@ const INPUTS = Object.freeze({
   mailboxPayload: { v: 3, t: 'vector', ts: 1796817600000, text: 'sealed to bob' },
   hold: { seq: 1796817600001, start: 1, budget: 1048576, ackLength: 3 },
   rekeyGroupId: hex(fill(32, 0x0b)),
-  link: { secret: hex(fill(32, 0x21)), rendezvousSeed: hex(fill(32, 0x22)), nonce: hex(fill(16, 0x23)), expiresAt: 1797422400000, name: 'Vectors', joinerName: 'bob_v3', rename: 'renamed' }
+  link: { secret: hex(fill(32, 0x21)), rendezvousSeed: hex(fill(32, 0x22)), nonce: hex(fill(16, 0x23)), expiresAt: 1797422400000, name: 'Vectors', joinerName: 'bob_v3', rename: 'renamed' },
+  // A 3 × 2 baseline JPEG's header (SOI, SOF0, EOI): media.js reads headers only.
+  media: { bytes: 'ffd8ffc00011080002000303012200021101031101ffd9', key: hex(fill(32, 0x31)), coreSeed: hex(fill(32, 0x32)) }
 })
 
 function identities () {
@@ -114,6 +117,22 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
   const linkId = linkWire.linkIdOf(linkSecret)
   const joinRequest = linkWire.createJoinRequest({ secret: linkSecret, rendezvous: rendezvous.publicKey, joiner: bob.publicKey, nonce: b4a.from(L.nonce, 'hex'), ts: now, name: L.joinerName })
   const admit = linkWire.signAdmit(rendezvous, { linkId, joiner: bob.publicKey, nonce: L.nonce, owner: alice.publicKey, conv: kdf.groupConversationId(groupId) })
+
+  // Media (v3): Alice's photo in the DM, its media core from media.coreSeed.
+  const M = INPUTS.media
+  const photo = b4a.from(M.bytes, 'hex')
+  const mediaId = media.mediaIdOf(photo)
+  const dmConv = directConversationId(aliceHex, bobHex)
+  const descriptor = media.validateDescriptor({
+    v: media.VERSION,
+    id: mediaId,
+    mime: 'image/jpeg',
+    size: photo.byteLength,
+    width: 3,
+    height: 2,
+    key: M.key,
+    core: media.signMediaBinding(alice, dmConv, mediaId, crypto.keyPair(b4a.from(M.coreSeed, 'hex')))
+  })
 
   const wireSamples = {
     claims: [claim],
@@ -202,6 +221,11 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
       admit,
       withdrawal: linkWire.createWithdrawal({ nonce: L.nonce, ts: now }),
       renamed: records.validateRecord({ v: 3, t: 'group_renamed', ts: now, name: L.rename })
+    },
+    media: {
+      conv: dmConv,
+      context: hex(media.mediaContext(dmConv, mediaId)),
+      descriptor
     },
     mailbox: {
       authRequest: auth,
