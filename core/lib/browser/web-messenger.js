@@ -11,6 +11,7 @@
  *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp: the hold PoW (M8 pow.js)
  *     push: { enabled: true },                    // optional: the P1 push client (web.push, for W15)
  *     sessions: { max: 4 },                       // conversations online at once
+ *     media: { allowed: () => boolean },          // photos may travel now: false on the private route
  *     isContact: (identityHex) => boolean         // W12's address book; may return a promise
  *   })
  *   await web.open({ onprogress })                // lazily, when chats are first needed
@@ -37,6 +38,11 @@
  * - crypto and randomness: sodium-universal resolves to lib/browser/sodium.js
  *   in the bundle; this checks for a CSPRNG up front.
  * - timers, clock, random: `timers`, `now`, `random`, passed to every part.
+ *
+ * Photos (media-manager.js): `web.messenger.media`. `media.allowed` must
+ * return false while the relay link goes over Nym (Settings › Chats ›
+ * Private route): that route carries text only, and media never falls back
+ * to a direct route. It defaults to always allowed, for hosts without one.
  *
  * Sessions are active-only (online.js): none start until the app brings a
  * conversation online, and at most `sessions.max` are online at once.
@@ -81,7 +87,7 @@ function holdStrangers (isContact) {
 function createWebMessenger (opts = {}) {
   const {
     identity, storage = {}, relay = {}, http = {}, blindPeer = null, mailbox = {}, push = {},
-    sessions = {}, timers, now = Date.now, random, hooks, acceptInvite, isContact, options = {}
+    sessions = {}, media = {}, timers, now = Date.now, random, hooks, acceptInvite, isContact, options = {}
   } = opts
   if (!storage.key) throw new Error('createWebMessenger: storage.key is required')
   if (typeof relay.links !== 'function') throw new Error('createWebMessenger: relay.links() is required')
@@ -147,6 +153,7 @@ function createWebMessenger (opts = {}) {
         // Deleting a conversation purges its cores and compacts both databases now.
         purgeCore: (discoveryKey) => retention.purgeCore(this.store, discoveryKey),
         compact: () => this.kv.db.sweep(),
+        media,
         options: { ...options, sessions: { activeOnly: true, max: sessions.max || DEFAULT_MAX_ONLINE } }
       })
       report('messenger')({ phase: 'start', done: 0, total: 0 })

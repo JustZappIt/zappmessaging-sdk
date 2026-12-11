@@ -13,7 +13,8 @@
  * `createSwarm`, `mailbox.post`, `now`, `timers`; M9/M10b the `historyKeys`
  * frame; P1 `push.issue`, `push.revoke`, `push.ping`, `push.valid`,
  * `push.flush`, `push.onGone`, `push.cancel` (push-client.js `seams()`);
- * `purgeCore`, `compact` for deleting a conversation (deletion.js).
+ * `purgeCore`, `compact` for deleting a conversation (deletion.js);
+ * `media.allowed` for photos (media-manager.js, `messenger.media`).
  */
 
 const EventEmitter = require('bare-events')
@@ -37,6 +38,7 @@ const { OnlineSet } = require('./online')
 const { Deletion } = require('./deletion')
 const { KeyWait } = require('./key-wait')
 const { purgeStoredCore } = require('./core-purge')
+const { MediaManager } = require('./media-manager')
 
 const { directConversationId } = kdf
 
@@ -50,7 +52,7 @@ class Messenger extends EventEmitter {
   constructor ({
     identity, store, kv = new MemoryKV(), createSwarm = null, mailbox = null,
     blindPeer = null, push = {}, hooks = {}, now = Date.now, timers, random,
-    acceptInvite = () => true, purgeCore = null, compact = null, options = {}
+    acceptInvite = () => true, purgeCore = null, compact = null, media = {}, options = {}
   }) {
     super()
     kdf.requireIdentity(identity)
@@ -102,6 +104,7 @@ class Messenger extends EventEmitter {
     this.groups = new GroupAdmin(this, options.rekey)
     this.keyWait = new KeyWait(this, options.keyWait) // key-wait.js: sends pause after a removal (SR M4)
     this.online = new OnlineSet(this, options.sessions) // online.js: active-only sessions (M5)
+    this.media = new MediaManager(this, { ...options.media, ...media }) // media-manager.js: photos
     this._resumeDelayMs = options.delivery?.resumeDelayMs ?? RESUME_DELAY_MS
     this._adminRetryMs = options.rekey?.retryMs ?? ADMIN_RETRY_MS
     this._catchUpTimer = null
@@ -122,6 +125,7 @@ class Messenger extends EventEmitter {
     }
     await this.delivery.ready()
     if (this.acks) await this.acks.ready()
+    await this.media.ready()
     await this.deletion.resume()
     // A removal interrupted before its delivery stopped (_onControlRecord).
     for (const state of [...this.states.values()]) if (state.removed) (await this.deletion.retire(state))()
@@ -418,6 +422,7 @@ class Messenger extends EventEmitter {
 
   async _onPeer (state, peer) {
     this.sync.replicateTo(state, peer.conn)
+    this.media.onPeer(state, peer)
     this._flushPush()
     const me = state.members.get(this.self)
     if (me && me.current) peer.send('cores', { current: me.current, previous: me.previous })
@@ -618,6 +623,7 @@ class Messenger extends EventEmitter {
     await this.delivery.close()
     if (this.catchUp_) await this.catchUp_.close()
     if (this.acks) this.acks.close()
+    await this.media.close()
     await Promise.all([...this.sessions.keys()].map(id => this._closeSession(id)))
     await this.sync.close()
   }

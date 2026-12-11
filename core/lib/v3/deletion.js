@@ -21,7 +21,8 @@
  *  4. Its cores are closed and purged through the storage seam (M6's
  *     purgeCore in the browser, core-purge.js on Node and Bare): every core
  *     the state knows or has dropped (state.dropped), the cores delivery
- *     still tracked, and our earlier writer cores found by name.
+ *     still tracked, our earlier writer cores found by name, and its photos'
+ *     media cores (media-manager.js), whose holds are released too.
  *  5. Its state, its index entry and its read cursors are deleted.
  *
  * Local only, groups included. v3 has no "leave": membership records count
@@ -151,9 +152,10 @@ class Deletion {
 
     const keys = new Set([...state.allCores().map(c => c.key), ...state.dropped])
     for (const rec of m.delivery.records.values()) if (rec.conv === id) keys.add(rec.core)
+    const mediaKeys = m.media.keysOf(id)
     // Releases are signed here, while our cores are still open, and sent after the purge.
     const release = await this.retire(state)
-    if (m.acks) await m.acks.drop([...keys])
+    if (m.acks) await m.acks.drop([...keys, ...mediaKeys])
 
     const purge = new Map()
     for (const dk of await m.sync.forget(state, [...keys])) purge.set(b4a.toString(dk, 'hex'), dk)
@@ -165,7 +167,12 @@ class Deletion {
       const dk = await storedDiscoveryKey(m.sync.store, m.sync.writerName(state, i))
       if (dk) purge.set(b4a.toString(dk, 'hex'), dk)
     }
+    for (const key of mediaKeys) {
+      const dk = hcrypto.discoveryKey(b4a.from(key, 'hex'))
+      purge.set(b4a.toString(dk, 'hex'), dk)
+    }
     for (const dk of purge.values()) await this.purgeCore(dk)
+    await m.media.erase(id)
     release()
   }
 
@@ -177,7 +184,7 @@ class Deletion {
    */
   async retire (state) {
     if (this.m.pushCancel) this.m.pushCancel(state.id)
-    const releases = await this.m.delivery.forget(state.id)
+    const releases = [...await this.m.delivery.forget(state.id), ...await this.m.media.stop(state.id)]
     await this.m.push.forget(state.id)
     this.m._flushPush() // the revocations
     return () => {
