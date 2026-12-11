@@ -16,6 +16,13 @@
  *   v3/blind/ack  → ack              v3/list → mailbox-read
  *                                    v3/ack  → mailbox-read (signed by the identity, like a read)
  *
+ * A group link's reads (v3/links.js) go to the same v3/list and v3/ack, but
+ * signed by the link's rendezvous key, under their own class:
+ * mailbox-link-read (LINK_ROUTE_CLASSES, `corePost(request, { classes })`).
+ * W7 can then send them apart from the owner's own reads, so the mailbox
+ * operator can't tie a link to its owner: never queued to go out with them
+ * when Nym comes back, and not over the connection the owner's reads use.
+ *
  * Push (P1) and the history listing (M9) use `jsonCall(request)` with their
  * own classes: push-register, push-ping, history-listing. M10b's v2 import
  * session sends its v2 mailbox calls (/list, /ack, /put on the mailbox host)
@@ -39,7 +46,12 @@ const ROUTE_CLASSES = Object.freeze({
   'v3/ack': 'mailbox-read'
 })
 
-const CLASSES = Object.freeze(['hold', 'ack', 'mailbox-deposit', 'mailbox-read', 'push-register', 'push-ping', 'history-listing', 'v2-import'])
+const LINK_ROUTE_CLASSES = Object.freeze({
+  'v3/list': 'mailbox-link-read',
+  'v3/ack': 'mailbox-link-read'
+})
+
+const CLASSES = Object.freeze(['hold', 'ack', 'mailbox-deposit', 'mailbox-read', 'mailbox-link-read', 'push-register', 'push-ping', 'history-listing', 'v2-import'])
 
 class HttpError extends Error {
   constructor (status, message) {
@@ -92,15 +104,16 @@ function jsonCall (request, { signal } = {}) {
 
 /**
  * `post(route, body)` for the core's mailbox and blind-peer clients. Each
- * route goes to `/<route>` under its fixed class.
+ * route goes to `/<route>` under its fixed class: ROUTE_CLASSES, or
+ * LINK_ROUTE_CLASSES for a group link's reads.
  */
-function corePost (request, opts) {
-  const call = jsonCall(request, opts)
+function corePost (request, { signal, classes = ROUTE_CLASSES } = {}) {
+  const call = jsonCall(request, { signal })
   return function post (route, body) {
-    const cls = ROUTE_CLASSES[route]
+    const cls = classes[route]
     if (!cls) return Promise.reject(new Error('http seam: no route class for ' + route))
     return call(cls, '/' + route, body)
   }
 }
 
-module.exports = { corePost, jsonCall, HttpError, ROUTE_CLASSES, CLASSES }
+module.exports = { corePost, jsonCall, HttpError, ROUTE_CLASSES, LINK_ROUTE_CLASSES, CLASSES }

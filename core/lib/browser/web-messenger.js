@@ -65,7 +65,7 @@ const { DEFAULT_MAX_ONLINE } = require('../v3/online')
 const { IdbKV } = require('./idb-kv')
 const { relaySwarmFactory } = require('./relay-swarm')
 const { relayBlindPeer } = require('./blind-peer-link')
-const { corePost, jsonCall } = require('./http')
+const { corePost, jsonCall, LINK_ROUTE_CLASSES } = require('./http')
 const { stampDeposit } = require('../v3/pow')
 const { PushClient } = require('../v3/push-client')
 
@@ -141,7 +141,12 @@ function createWebMessenger (opts = {}) {
         store: this.store,
         kv: this.kv,
         createSwarm: relaySwarmFactory({ links: relay.links, timers: t, startDelay: relay.startDelay }),
-        mailbox: { post, stamp: mailbox.stamp || ((box, to) => stampDeposit(box, to, { bits: mailbox.powBits })) },
+        mailbox: {
+          post,
+          // Group link reads, under their own class (http.js, v3/link-schedule.js).
+          linkPost: corePost(http.request, { signal: calls.signal, classes: LINK_ROUTE_CLASSES }),
+          stamp: mailbox.stamp || ((box, to) => stampDeposit(box, to, { bits: mailbox.powBits }))
+        },
         blindPeer: blind,
         push: pushSeams,
         hooks,

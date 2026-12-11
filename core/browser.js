@@ -27,7 +27,7 @@ const { createWebMessenger, DEFAULT_DB } = require('./lib/browser/web-messenger'
 const { relaySwarmFactory, RelaySwarm } = require('./lib/browser/relay-swarm')
 const { RelayLinks } = require('./lib/browser/relay-links')
 const { relayBlindPeer } = require('./lib/browser/blind-peer-link')
-const { corePost, jsonCall, HttpError, ROUTE_CLASSES } = require('./lib/browser/http')
+const { corePost, jsonCall, HttpError, ROUTE_CLASSES, LINK_ROUTE_CLASSES } = require('./lib/browser/http')
 const { IdbKV } = require('./lib/browser/idb-kv')
 const IdbStorage = require('./lib/idb-storage')
 const retention = require('./lib/idb-storage/retention')
@@ -45,6 +45,7 @@ module.exports = {
   jsonCall,
   HttpError,
   ROUTE_CLASSES,
+  LINK_ROUTE_CLASSES,
   IdbStorage,
   IdbKV,
   retention,

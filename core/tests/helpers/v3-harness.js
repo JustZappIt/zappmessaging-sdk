@@ -24,6 +24,9 @@ const FAST = Object.freeze({
   delivery: { checkMs: 1500, resumeDelayMs: 800, tickMs: 200, linkLingerMs: 500 },
   catchUp: { appearMs: 1500, settleMs: 8000, gapMinMs: 50, gapMaxMs: 300 },
   rekey: { graceMs: 300, resendMinMs: 1000, resendMaxMs: 4000, retryMs: 500 },
+  // Group links are read on their own schedule (link-schedule.js). Tests read
+  // them with links._readAllNow(), or drive the schedule with their own timers.
+  links: { readMinMs: 60 * 60 * 1000, readMaxMs: 60 * 60 * 1000 },
   ackDelay: () => 50 + Math.floor(Math.random() * 400)
 })
 
@@ -86,6 +89,7 @@ async function createHarness ({ size = 3, blindPeer = false } = {}) {
       mailbox: opts.mailbox === undefined ? server.transport() : opts.mailbox,
       now: opts.now,
       timers,
+      random: opts.random,
       hooks: opts.hooks,
       acceptInvite: opts.acceptInvite,
       push: opts.push,

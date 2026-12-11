@@ -24,6 +24,12 @@ const rendezvousOf = (token) => wire.parseLink(token).rendezvous
 const queued = (h, token) => (h.server.entries.get(tagOf(rendezvousOf(token))) || []).length
 const depositsTo = (h, key) => h.server.deposits.filter(d => d.to === tagOf(key))
 
+/** The peer's own mailbox, then its links' (apart in the app: link-schedule.js). */
+async function drain (peer) {
+  await peer.messenger.drainMailbox()
+  await peer.messenger.links._readAllNow()
+}
+
 function restart (h, peer, opts = {}) {
   return peer.stop().then(() => h.createPeer({ dir: peer.dir, identity: peer.identity, kv: peer.kv, ...opts }))
 }
@@ -69,7 +75,7 @@ test('links: request, approve, the joiner opens it despite the Requests hold, an
   joiner = await restart(h, joiner, { acceptInvite: gate.acceptInvite })
   assert.deepEqual((await joiner.messenger.links.outstanding()).map(r => r.id), [req.id])
 
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   owner = await restart(h, owner) // links and requests are kept
   const listed = await owner.messenger.links.requests(conv)
   assert.deepEqual(listed.map(r => ({ id: r.id, link: r.link, from: r.from, name: r.name })), [{ id: req.id, link: link.id, from: joiner.hex, name: 'joe_1' }])
@@ -82,7 +88,7 @@ test('links: request, approve, the joiner opens it despite the Requests hold, an
   assert.deepEqual(await owner.messenger.links.requests(conv), [])
   assert.ok(owner.messenger.conversation(conv).pending.has(joiner.hex))
 
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   assert.ok(joiner.messenger.conversation(conv), 'opened at once')
   assert.deepEqual(await joiner.messenger.pendingInvites(), [], 'not held as a request')
   assert.equal(gate.asked.length, 1)
@@ -91,7 +97,7 @@ test('links: request, approve, the joiner opens it despite the Requests hold, an
   assert.deepEqual(answered.map(e => e.event), ['conversation', 'join-request-answered'])
   assert.equal(answered[1].conversationId, conv)
 
-  await owner.messenger.drainMailbox() // the joiner's core arrives: admitted
+  await drain(owner) // the joiner's core arrives: admitted
   assert.ok(owner.messenger.conversation(conv).isMember(joiner.hex))
   const ownerIn = inbox(owner.messenger)
   await until(() => joiner.messenger.conversation(conv).members.get(owner.hex)?.current, { what: 'owner core' })
@@ -109,20 +115,20 @@ test('links: decline sends nothing; a replayed request stays declined; asking ag
   const req = await joiner.messenger.links.request(link.token, { name: '' })
   assert.equal((await joiner.messenger.links.request(link.token)).id, req.id, 'the same request')
   assert.equal(depositsTo(h, rendezvousOf(link.token)).length, 1, 'not deposited twice')
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.equal((await owner.messenger.links.requests())[0].name, '')
 
   const before = h.server.deposits.length
   assert.equal(await owner.messenger.links.decline(req.id), true)
   assert.deepEqual(await owner.messenger.links.requests(), [])
   assert.equal(h.server.deposits.length, before, 'nothing goes to the joiner')
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   assert.equal((await joiner.messenger.links.outstanding())[0].status, 'requested', 'it looks the same as waiting')
 
   // The operator (or anyone holding the box) deposits it again.
   const [original] = depositsTo(h, rendezvousOf(link.token))
   await h.server.post('v3/put', original)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.deepEqual(await owner.messenger.links.requests(), [], 'the replay is ignored')
   assert.equal(queued(h, link.token), 0, 'and acknowledged away')
   await assert.rejects(owner.messenger.links.approve(req.id), /no such join request/)
@@ -139,7 +145,7 @@ test('links: revoke discards queued requests and never reads later ones', { time
   const link = await owner.messenger.links.create(conv)
   const keep = await owner.messenger.links.create(conv)
   const reqA = await a.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   await b.messenger.links.request(link.token) // queued, not read yet
   const revoked = events(owner.messenger, ['link-revoked'])
 
@@ -151,7 +157,7 @@ test('links: revoke discards queued requests and never reads later ones', { time
   await assert.rejects(owner.messenger.links.approve(reqA.id), /no such join request/)
 
   await c.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.deepEqual(await owner.messenger.links.requests(), [])
   assert.equal(queued(h, link.token), 2, 'never read again (the mailbox drops them at 30 days)')
   assert.equal(await owner.messenger.links.revoke(link.id), false)
@@ -187,14 +193,14 @@ test('links: a forged approval is held as a stranger\'s invite; the real one ope
   // 4. The real proof, carried by someone else's invite.
   await thief.messenger.groups.invite(thiefConv, joiner.hex, { link: wire.signAdmit(wire.rendezvousKeyPair(seed), fields(thiefConv, owner)) })
 
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   for (const id of [thiefConv, otherConv, second]) assert.equal(joiner.messenger.conversation(id), null, 'not opened: ' + id)
   assert.deepEqual((await joiner.messenger.pendingInvites()).map(p => p.conversationId).sort(), [thiefConv, otherConv, second].sort(), 'held as requests')
   assert.deepEqual((await joiner.messenger.links.outstanding()).map(r => r.id), [req.id], 'still waiting for the real answer')
 
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   await owner.messenger.links.approve(req.id)
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   assert.ok(joiner.messenger.conversation(conv), 'the genuine approval opens')
 })
 
@@ -206,7 +212,7 @@ test('links: a failed approve can be retried; an approval opens once; replayed l
   const conv = await owner.messenger.createGroup({ name: 'g' })
   const link = await owner.messenger.links.create(conv)
   const req = await joiner.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   // The first try's deposit fails after the joiner became pending: approving again still sends it.
   const deposit = owner.messenger.mailbox.deposit
   owner.messenger.mailbox.deposit = async () => { throw new Error('offline') }
@@ -216,12 +222,12 @@ test('links: a failed approve can be retried; an approval opens once; replayed l
   const mark = depositsTo(h, joiner.identity.publicKey).length
   await owner.messenger.links.approve(req.id)
   const approval = depositsTo(h, joiner.identity.publicKey)[mark]
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   assert.ok(joiner.messenger.conversation(conv))
 
   await joiner.messenger.deleteConversation(conv)
   await h.server.post('v3/put', approval) // replayed
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   assert.equal(joiner.messenger.conversation(conv), null, 'not reopened')
   assert.deepEqual((await joiner.messenger.pendingInvites()).map(p => [p.conversationId, p.reason]), [[conv, 'deleted']])
 })
@@ -237,23 +243,23 @@ test('links: cancel withdraws the request; an approval that crosses it is droppe
   const withdrawn = events(owner.messenger, ['link-request-withdrawn'])
 
   const reqA = await a.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   // Only the joiner can take its request back: a withdrawal naming it from anyone else does nothing.
   await b.messenger.mailbox.deposit(b4a.toString(rendezvousOf(link.token), 'hex'), wire.createWithdrawal({ nonce: reqA.id, ts: Date.now() }))
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.deepEqual((await owner.messenger.links.requests()).map(r => r.id), [reqA.id])
   assert.equal(await a.messenger.links.cancel(reqA.id), true)
   assert.equal((await a.messenger.links.outstanding())[0].status, 'cancelled')
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.deepEqual(await owner.messenger.links.requests(), [])
   assert.deepEqual(withdrawn.map(e => [e.id, e.from]), [[reqA.id, a.hex]])
   assert.equal(await a.messenger.links.cancel(reqA.id), false)
 
   const reqB = await b.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   await owner.messenger.links.approve(reqB.id)
   await b.messenger.links.cancel(reqB.id)
-  await b.messenger.drainMailbox()
+  await drain(b)
   assert.equal(b.messenger.conversation(conv), null, 'cancelled is final')
   assert.deepEqual(await b.messenger.pendingInvites(), [], 'dropped, not held')
   assert.ok(owner.messenger.conversation(conv).pending.has(b.hex), 'still an invitee: the owner can cancelInvite it')
@@ -262,11 +268,11 @@ test('links: cancel withdraws the request; an approval that crosses it is droppe
 test('links: one request per joiner, a cap that drops new ones, and an alert at half full', { timeout: 60000 }, async (t) => {
   const h = await createHarness()
   t.after(() => h.teardown())
-  const owner = await h.createPeer({ options: { ...FAST, links: { maxRequests: 4 } } })
+  const owner = await h.createPeer({ options: { ...FAST, links: { ...FAST.links, maxRequests: 4 } } })
   const member = await h.createPeer()
   const conv = await owner.messenger.createGroup({ name: 'g', members: [member.hex] })
-  await member.messenger.drainMailbox()
-  await owner.messenger.drainMailbox()
+  await drain(member)
+  await drain(owner)
   const link = await owner.messenger.links.create(conv)
   const seen = events(owner.messenger, ['link-request', 'link-busy', 'link-request-dropped'])
 
@@ -280,7 +286,7 @@ test('links: one request per joiner, a cap that drops new ones, and an alert at 
   const again = wire.createJoinRequest({ secret: parsed.secret, rendezvous: parsed.rendezvous, joiner: peers[0].identity.publicKey, ts: Date.now(), name: 'two' })
   await peers[0].messenger.mailbox.deposit(b4a.toString(parsed.rendezvous, 'hex'), again)
   for (const p of peers.slice(1)) await p.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
 
   const listed = await owner.messenger.links.requests()
   assert.deepEqual(listed.map(r => r.from), peers.slice(0, 4).map(p => p.hex), 'the waiting ones are kept')
@@ -295,7 +301,7 @@ test('links: one request per joiner, a cap that drops new ones, and an alert at 
   await owner.messenger.links.decline(listed[2].id)
   const late = await h.createPeer()
   await late.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.equal(seen.filter(e => e.event === 'link-busy').length, 2)
 })
 
@@ -308,8 +314,8 @@ test('links: limits, lifetime, expiry with a grace for waiting requests, and del
   const member = await h.createPeer({ now })
   const joiner = await h.createPeer({ now, acceptInvite: () => 'hold' })
   const conv = await owner.messenger.createGroup({ name: 'g', members: [member.hex] })
-  await member.messenger.drainMailbox()
-  await owner.messenger.drainMailbox()
+  await drain(member)
+  await drain(owner)
 
   await assert.rejects(owner.messenger.links.create(conv, { ttlMs: HOUR - 1 }), /1 hour to 30 days/)
   await assert.rejects(owner.messenger.links.create(conv, { ttlMs: 31 * DAY }), /1 hour to 30 days/)
@@ -326,7 +332,7 @@ test('links: limits, lifetime, expiry with a grace for waiting requests, and del
     wire.createJoinRequest({ secret: parsed0.secret, rendezvous: parsed0.rendezvous, joiner: peer.identity.publicKey, ts }))
   const early = await h.createPeer({ now })
   await forge(early, links[0].createdAt - HOUR) // dated before the link existed
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.deepEqual(await owner.messenger.links.requests(), [], 'dated before the link: ignored')
 
   // Asked before expiry, read after it: still listed, and approvable, during the grace.
@@ -335,23 +341,23 @@ test('links: limits, lifetime, expiry with a grace for waiting requests, and del
   await assert.rejects(joiner.messenger.links.request(links[1].token), (err) => err.code === 'EXPIRED')
   const late = await h.createPeer({ now })
   await forge(late, now()) // dated after the expiry
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.equal((await owner.messenger.links.list())[0].status, 'expired')
   assert.deepEqual((await owner.messenger.links.requests()).map(r => r.id), [req.id], 'dated after the expiry: ignored')
   // That read was the last: a request backdated into the link's lifetime is never read.
   const sneak = await h.createPeer({ now })
   await forge(sneak, links[0].expiresAt - HOUR)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.deepEqual((await owner.messenger.links.requests()).map(r => r.id), [req.id], 'not read after the expiry')
   assert.equal(queued(h, links[0].token), 1, 'left on the server')
   await owner.messenger.links.approve(req.id)
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   assert.ok(joiner.messenger.conversation(conv), 'opened inside the grace')
 
   // After the grace, the links go.
   const expired = events(owner.messenger, ['link-expired'])
   clock.offset = DAY + GRACE_MS + HOUR
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   assert.deepEqual(await owner.messenger.links.list(), [])
   assert.equal(expired.length, MAX_LINKS_PER_GROUP)
 
@@ -377,9 +383,9 @@ test('links: the app can still refuse an answer (a blocked owner): nothing opens
   const conv = await owner.messenger.createGroup({ name: 'g' })
   const link = await owner.messenger.links.create(conv)
   const req = await joiner.messenger.links.request(link.token)
-  await owner.messenger.drainMailbox()
+  await drain(owner)
   await owner.messenger.links.approve(req.id)
-  await joiner.messenger.drainMailbox()
+  await drain(joiner)
   assert.equal(joiner.messenger.conversation(conv), null)
   assert.deepEqual(await joiner.messenger.pendingInvites(), [])
 })
@@ -390,8 +396,8 @@ test('rename: members follow the owner\'s record; a late joiner gets the new nam
   const owner = await h.createPeer()
   const a = await h.createPeer()
   const conv = await owner.messenger.createGroup({ name: 'before', members: [a.hex] })
-  await a.messenger.drainMailbox()
-  await owner.messenger.drainMailbox()
+  await drain(a)
+  await drain(owner)
   const renamed = events(a.messenger, ['renamed'])
   await assert.rejects(a.messenger.renameGroup(conv, 'mine'), /only the group owner/)
   await assert.rejects(owner.messenger.renameGroup(conv, 'x'.repeat(65)), /name too long/)
@@ -410,7 +416,7 @@ test('rename: members follow the owner\'s record; a late joiner gets the new nam
 
   const late = await h.createPeer()
   await owner.messenger.inviteToGroup(conv, late.hex)
-  await late.messenger.drainMailbox()
+  await drain(late)
   assert.equal(late.messenger.conversation(conv).name, 'after')
 
   // An older record read late changes nothing.

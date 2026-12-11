@@ -10,10 +10,13 @@
  *    returns the token to share. The link names neither the group nor the
  *    owner. A link lives `ttlMs` (default 7 days, 1 hour to 30 days); at most
  *    MAX_LINKS_PER_GROUP are live per group and MAX_LINKS in all, since each
- *    costs one more signed mailbox read per drain.
- *  - Every messenger.drainMailbox() also drains each live link's mailbox,
- *    signing the reads with the rendezvous key. Requests are kept for the
- *    owner to approve or decline; none is ever approved by itself.
+ *    costs signed mailbox reads of its own.
+ *  - Each live link's mailbox is read on its own random schedule
+ *    (link-schedule.js), never by messenger.drainMailbox(), so the mailbox
+ *    operator can't tie a link to its owner by when it is read. The reads
+ *    are signed with the rendezvous key and go through the `linkPost` seam
+ *    (default: the mailbox's own post). Requests are kept for the owner to
+ *    approve or decline; none is ever approved by itself.
  *  - approve(id) is inviteToGroup with a proof (`link` on the invite) bound
  *    to that link and that request's nonce. decline(id) drops the request and
  *    sends nothing: neither a decline nor a revoke is told to the joiner, so a
@@ -54,6 +57,7 @@
 const b4a = require('b4a')
 const wire = require('./link-wire')
 const { SealedMailbox } = require('./mailbox')
+const { LinkSchedule } = require('./link-schedule')
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -75,11 +79,36 @@ const JOINS_KEY = 'v3/join-requests'
 const hex = (buf) => b4a.toString(buf, 'hex')
 
 class GroupLinks {
-  constructor (messenger, { maxRequests = MAX_REQUESTS } = {}) {
+  /**
+   * `linkPost` is the transport for link reads (the messenger's
+   * mailbox.linkPost); `readMinMs`, `readMaxMs`, `timers` and `random` set
+   * the read schedule (link-schedule.js).
+   */
+  constructor (messenger, { maxRequests = MAX_REQUESTS, linkPost = null, readMinMs, readMaxMs, timers, random } = {}) {
     this.m = messenger
     this.kv = messenger.kv
     this.maxRequests = maxRequests
+    this.linkPost = typeof linkPost === 'function' ? linkPost : null
     this._queue = Promise.resolve()
+    this.schedule = new LinkSchedule({
+      read: (id) => this._read(id),
+      ids: async () => (await this._links()).filter(l => !l.closed).map(l => l.id),
+      timers: timers || messenger.timers,
+      random: random || messenger.random,
+      minMs: readMinMs,
+      maxMs: readMaxMs,
+      onError: (err) => this.m.emit('warning', err)
+    })
+  }
+
+  /** Start reading our links (messenger.ready). */
+  start () {
+    return this.m.mailbox ? this.schedule.start() : Promise.resolve()
+  }
+
+  /** Stop reading them, for good (messenger.close). */
+  stop () {
+    return this.schedule.stop()
   }
 
   /** One operation at a time: every change reads and writes whole records. */
@@ -112,6 +141,7 @@ class GroupLinks {
   }
 
   async _drop (link) {
+    this.schedule.remove(link.id)
     await this.kv.del(LINK_PREFIX + link.id)
     await this.kv.put(INDEX_KEY, (await this._ids()).filter(x => x !== link.id))
   }
@@ -168,6 +198,7 @@ class GroupLinks {
       const view = this._view(link) // validates the name before anything is stored
       await this._put(link)
       await this.kv.put(INDEX_KEY, [...(await this._ids()), link.id])
+      this.schedule.add(link.id)
       return view
     })
   }
@@ -266,28 +297,45 @@ class GroupLinks {
     }
   }
 
-  /** Read every live link's mailbox (messenger.drainMailbox). */
-  async drain () {
+  /**
+   * Read one link's mailbox: the schedule's call, at that link's own moment.
+   * Resolves true while the link is to be read again.
+   */
+  async _read (linkId) {
+    if (!this.m.mailbox || this.m.closed) return false
+    await this._serial(() => this._prune())
+    const link = await this.kv.get(LINK_PREFIX + linkId)
+    if (!link || link.closed) return false
+    await this._readLink(link)
+    const after = await this.kv.get(LINK_PREFIX + linkId)
+    return !!after && !after.closed
+  }
+
+  /** Tests only: read every link now, one after another, which the schedule never does. */
+  async _readAllNow () {
     if (!this.m.mailbox) return []
     await this._serial(() => this._prune())
     const handled = []
-    for (const link of await this._links()) {
-      if (link.closed) continue
-      const startedAt = this.m.now()
-      const identity = wire.rendezvousKeyPair(b4a.from(link.seed, 'hex'))
-      const box = new SealedMailbox({ identity, post: this.m.mailbox.post, stamp: this.m.mailbox.stamp, now: this.m.now })
-      try {
-        handled.push(...await box.drain((entry) => this._serial(() => this._onEntry(link.id, entry))))
-        // The mailbox has no deposit time and a request's ts is the joiner's
-        // word, so a link holder could backdate one for as long as we kept
-        // reading. One full read after the expiry takes in what came in time;
-        // after it the link's mailbox is never read again.
-        if (startedAt > link.expiresAt + CLOCK_SKEW_MS) await this._serial(() => this._close(link.id))
-      } catch (err) {
-        this.m.emit('warning', err)
-      }
-    }
+    for (const link of await this._links()) if (!link.closed) handled.push(...await this._readLink(link))
     return handled
+  }
+
+  async _readLink (link) {
+    const startedAt = this.m.now()
+    const identity = wire.rendezvousKeyPair(b4a.from(link.seed, 'hex'))
+    const box = new SealedMailbox({ identity, post: this.linkPost || this.m.mailbox.post, stamp: this.m.mailbox.stamp, now: this.m.now })
+    try {
+      const handled = await box.drain((entry) => this._serial(() => this._onEntry(link.id, entry)))
+      // The mailbox has no deposit time and a request's ts is the joiner's
+      // word, so a link holder could backdate one for as long as we kept
+      // reading. One full read after the expiry takes in what came in time;
+      // after it the link's mailbox is never read again.
+      if (startedAt > link.expiresAt + CLOCK_SKEW_MS) await this._serial(() => this._close(link.id))
+      return handled
+    } catch (err) {
+      this.m.emit('warning', err)
+      return []
+    }
   }
 
   async _close (linkId) {

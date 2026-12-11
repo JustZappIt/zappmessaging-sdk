@@ -16,7 +16,9 @@
  * `purgeCore`, `compact` for deleting a conversation (deletion.js).
  *
  * Group invite links are `messenger.links` (links.js): the owner's links and
- * their join requests, and the joiner's own requests.
+ * their join requests, and the joiner's own requests. The owner's link
+ * mailboxes are read on their own random schedule (link-schedule.js), from
+ * ready() to close(), through `mailbox.linkPost` if given.
  */
 
 const EventEmitter = require('bare-events')
@@ -106,7 +108,7 @@ class Messenger extends EventEmitter {
     this.groups = new GroupAdmin(this, options.rekey)
     this.keyWait = new KeyWait(this, options.keyWait) // key-wait.js: sends pause after a removal (SR M4)
     this.online = new OnlineSet(this, options.sessions) // online.js: active-only sessions (M5)
-    this.links = new GroupLinks(this, options.links) // links.js: group invite links, owner and joiner
+    this.links = new GroupLinks(this, { ...options.links, linkPost: mailbox && mailbox.linkPost }) // links.js
     this._resumeDelayMs = options.delivery?.resumeDelayMs ?? RESUME_DELAY_MS
     this._adminRetryMs = options.rekey?.retryMs ?? ADMIN_RETRY_MS
     this._catchUpTimer = null
@@ -138,6 +140,7 @@ class Messenger extends EventEmitter {
     if (this.catchUp_) this._catchUpTimer = this.timers.setTimeout(() => this.catchUp(), this._resumeDelayMs)
     await this._checkRotations()
     await this.groups.resume({ force: true })
+    await this.links.start()
     this._flushPush()
   }
 
@@ -326,12 +329,11 @@ class Messenger extends EventEmitter {
 
   // ── Mailbox ────────────────────────────────────────────────────────────────
 
-  /** Fetch and apply invites addressed to us, and the join requests of our group links. */
+  /** Fetch and apply invites addressed to us. Our group links are read apart (links.js). */
   async drainMailbox () {
     if (!this.mailbox) return []
     const delivered = await this.mailbox.drain((entry) => this._onInvite(entry))
     await this.groups.resume()
-    await this.links.drain()
     return delivered
   }
 
@@ -636,6 +638,7 @@ class Messenger extends EventEmitter {
     this.timers.clearInterval(this._rotationTimer)
     this.timers.clearInterval(this._adminTimer)
     this.timers.clearTimeout(this._catchUpTimer)
+    await this.links.stop()
     this.keyWait.close()
     await this.delivery.close()
     if (this.catchUp_) await this.catchUp_.close()
