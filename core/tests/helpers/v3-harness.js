@@ -24,6 +24,7 @@ const FAST = Object.freeze({
   delivery: { checkMs: 1500, resumeDelayMs: 800, tickMs: 200, linkLingerMs: 500 },
   catchUp: { appearMs: 1500, settleMs: 8000, gapMinMs: 50, gapMaxMs: 300 },
   rekey: { graceMs: 300, resendMinMs: 1000, resendMaxMs: 4000, retryMs: 500 },
+  media: { checkMs: 1500, tickMs: 200, resumeDelayMs: 800, directMs: 1500, appearMs: 1500, settleMs: 8000 },
   ackDelay: () => 50 + Math.floor(Math.random() * 400)
 })
 
@@ -90,6 +91,7 @@ async function createHarness ({ size = 3, blindPeer = false } = {}) {
       acceptInvite: opts.acceptInvite,
       push: opts.push,
       purgeCore: opts.purgeCore,
+      media: opts.media,
       blindPeer: opts.blindPeer === undefined ? (blind ? blind.transport() : null) : opts.blindPeer,
       options: opts.options || FAST
     })
