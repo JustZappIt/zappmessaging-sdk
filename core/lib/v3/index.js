@@ -33,6 +33,8 @@ module.exports = {
   ...require('./group-admin'),
   ...require('./memory-kv'),
   ...require('./online'),
+  media: require('./media'),
+  ...require('./media-manager'),
   history: require('./history'),
   historyMatch: require('./history-match'),
   HistoryRecovery: require('./history-recovery').HistoryRecovery,
