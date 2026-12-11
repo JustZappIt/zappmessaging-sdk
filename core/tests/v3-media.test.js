@@ -13,48 +13,10 @@ const assert = require('node:assert/strict')
 const b4a = require('b4a')
 const hcrypto = require('hypercore-crypto')
 const { createHarness, until, inbox } = require('./helpers/v3-harness')
+const { JPEG, setup, goOffline, refOf, statusOf, untilState, mediaHolds, stored, forged } = require('./helpers/media-peers')
 const { ackToken, tokenHash } = require('../lib/v3/ack-tokens')
 const media = require('../lib/v3/media')
 const fx = require('./helpers/media-fixtures')
-
-const JPEG = (size = 200 * 1000, width = 1200, height = 900) => ({ bytes: fx.jpeg(width, height, size), meta: { mime: 'image/jpeg', width, height } })
-
-async function setup (t, { aOpts = {}, bOpts = {} } = {}) {
-  const h = await createHarness({ blindPeer: true })
-  t.after(() => h.teardown())
-  const skew = { ms: 0 }
-  const a = await h.createPeer({ now: () => Date.now() + skew.ms, ...aOpts })
-  const b = await h.createPeer(bOpts)
-  await Promise.all([a.started(), b.started()])
-  const conv = await a.messenger.startDirect(b.hex)
-  await b.messenger.drainMailbox()
-  await a.messenger.drainMailbox()
-  await until(() => a.messenger.session(conv)?.peers.has(b.hex) && b.messenger.session(conv)?.peers.has(a.hex), { what: 'DM connection' })
-  await until(() => a.messenger.view(conv).isOnline(b.hex) && b.messenger.view(conv).isOnline(a.hex), { what: 'both online in the view' })
-  return { h, a, b, conv, skew }
-}
-
-/** Stop `b`, and move `a`'s clock past b's last claim, so b is absent from a's view at once. */
-async function goOffline (a, b, conv, skew) {
-  const kv = b.kv
-  await b.stop()
-  skew.ms += 31 * 1000
-  await until(() => !a.messenger.view(conv).isOnline(b.hex), { what: 'b absent' })
-  return kv
-}
-
-const refOf = (m) => ({ from: m.from, ts: m.ts, media: m.body.media })
-const statusOf = (peer, conv, ref) => peer.messenger.media.status(conv, ref)
-const untilState = (peer, conv, ref, state, opts = {}) =>
-  until(async () => (await statusOf(peer, conv, ref)).state === state, { what: 'media ' + state, timeout: 30000, ...opts })
-const mediaHolds = (h, core) => h.blind.log.holds.filter(x => x.core === core)
-
-async function stored (store, coreHex) {
-  const s = await store.storage.resumeCore(hcrypto.discoveryKey(b4a.from(coreHex, 'hex')))
-  if (!s) return false
-  await s.close()
-  return true
-}
 
 test('online: the descriptor goes at once, the photo comes directly, verified; the blind peer never sees it', async t => {
   const { h, a, b, conv } = await setup(t)
@@ -139,28 +101,6 @@ test('recipient online at the send but gone before fetching: the 30 s check regi
   assert.equal(msg.body.media.held, undefined)
   await untilState(b2, conv, refOf(msg), 'ready')
 })
-
-/** A media core with `bytes`, and a descriptor saying what the caller likes about it, signed by `peer`. */
-async function forged (peer, conv, bytes, over = {}, { id = media.mediaIdOf(bytes), serve = true } = {}) {
-  const key = hcrypto.randomBytes(32)
-  const core = peer.store.get({ name: 'forged/' + b4a.toString(hcrypto.randomBytes(8), 'hex'), encryption: { key } })
-  await core.ready()
-  await core.append(media.toBlocks(bytes))
-  const info = media.imageInfo(bytes)
-  const descriptor = {
-    v: 1,
-    id,
-    mime: info.mime,
-    size: bytes.byteLength,
-    width: info.width,
-    height: info.height,
-    key: b4a.toString(key, 'hex'),
-    core: media.signMediaBinding(peer.identity, conv, id, core.keyPair),
-    ...over
-  }
-  if (serve) peer.messenger.session(conv).forEachPeer(p => core.replicate(p.conn))
-  return { core, descriptor }
-}
 
 test('tampered bytes: a core whose bytes are not the mediaId\'s is never shown, and is deleted', async t => {
   const { a, b, conv } = await setup(t)
