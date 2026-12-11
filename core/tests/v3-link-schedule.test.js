@@ -12,7 +12,7 @@ const assert = require('node:assert/strict')
 const b4a = require('b4a')
 const { createHarness, FAST } = require('./helpers/v3-harness')
 const wire = require('../lib/v3/link-wire')
-const { LinkSchedule, READ_MIN_MS, READ_MAX_MS } = require('../lib/v3/link-schedule')
+const { LinkSchedule, READ_MIN_MS, READ_MAX_MS, LATE_MS } = require('../lib/v3/link-schedule')
 const { CLOCK_SKEW_MS } = require('../lib/v3/links')
 
 const HOUR = 60 * 60 * 1000
@@ -29,6 +29,14 @@ function virtualClock () {
     timers: {
       setTimeout (fn, ms) { const h = ++n; due.set(h, { at: now + ms, ms, fn }); return h },
       clearTimeout (h) { due.delete(h) }
+    },
+    /** Suspended for `ms` (a frozen tab), then every overdue timer fires at once. */
+    async resume (ms) {
+      now += ms
+      const overdue = [...due].filter(([, t]) => t.at <= now).sort((x, y) => x[1].at - y[1].at)
+      for (const [h] of overdue) due.delete(h)
+      for (const [, t] of overdue) t.fn()
+      await flush()
     },
     async advance (ms) {
       const end = now + ms
@@ -84,6 +92,7 @@ test('link schedule: each link has its own timer, every delay drawn afresh withi
     read: async (id) => { reads.push({ id, at: clock.now() }); return true },
     ids: async () => ['a', 'b', 'c'],
     timers: clock.timers,
+    now: clock.now,
     random
   })
   await schedule.start()
@@ -121,6 +130,7 @@ test('link schedule: stop clears every timer, waits for a read in flight, and ne
     read: (id) => { reads.push(id); return id === 'a' ? new Promise(resolve => { release = resolve }) : Promise.resolve(true) },
     ids: async () => ['a', 'b'],
     timers: clock.timers,
+    now: clock.now,
     random: (n) => n - 1 // 'a' and 'b' both at max: 'a' first, it was planned first
   })
   await schedule.start()
@@ -154,6 +164,7 @@ test('link schedule: a failed read is tried at its next moment; a link done with
     },
     ids: async () => ['a', 'b', 'c'],
     timers: clock.timers,
+    now: clock.now,
     random: () => 0,
     onError: (err) => errors.push(err.message)
   })
@@ -164,6 +175,40 @@ test('link schedule: a failed read is tried at its next moment; a link done with
   assert.deepEqual(errors, ['offline'])
   assert.deepEqual(schedule.planned(), ['a'])
   await schedule.stop()
+})
+
+test('link schedule: reads that came due during a suspension are not made at resume, each is drawn afresh', async () => {
+  const clock = virtualClock()
+  const random = seeded(3)
+  const reads = []
+  const schedule = new LinkSchedule({
+    read: async (id) => { reads.push({ id, at: clock.now() }); return true },
+    ids: async () => ['a', 'b', 'c'],
+    timers: clock.timers,
+    now: clock.now,
+    random
+  })
+  await schedule.start()
+  await clock.resume(10 * 60 * 1000)
+  assert.deepEqual(reads, [], 'nothing read at resume')
+  assert.deepEqual(schedule.planned().sort(), ['a', 'b', 'c'])
+  const at = clock.now()
+  for (const t of clock.due.values()) assert.ok(t.at - at >= READ_MIN_MS && t.at - at <= READ_MAX_MS, 'a fresh delay from the resume')
+  await clock.advance(READ_MAX_MS)
+  assert.deepEqual(reads.map(r => r.id).sort(), ['a', 'b', 'c'])
+  assert.equal(new Set(reads.map(r => r.at)).size, 3, 'each alone')
+  await schedule.stop()
+
+  // Up to LATE_MS late (a throttled timer) still reads; any later does not.
+  const one = []
+  const z = new LinkSchedule({ read: async (id) => { one.push(id); return true }, ids: async () => ['z'], timers: clock.timers, now: clock.now, random: () => 0 })
+  await z.start()
+  await clock.resume(READ_MIN_MS + LATE_MS)
+  assert.deepEqual(one, ['z'])
+  await clock.resume(READ_MIN_MS + LATE_MS + 1)
+  assert.deepEqual(one, ['z'])
+  assert.deepEqual(z.planned(), ['z'])
+  await z.stop()
 })
 
 /** The owner's mailbox calls: which seam, which path, signed by whom. */
@@ -276,9 +321,16 @@ test('links: deleting the group stops its links\' reads; an expired link is read
   await joiner.messenger.links.request(link.token, { name: 'joe_1' })
   const [[handle]] = [...timers.pending.entries()]
 
-  // Past the expiry: the next read takes in what came in time and closes the link.
+  // Past the expiry. The clock jumped, so the planned read is late: drawn
+  // afresh, not made. The next one takes in what came in time and closes the link.
   clock.offset = HOUR + CLOCK_SKEW_MS + 1000
+  let mark = log.length
   timers.fire(handle)
+  await owner.messenger.links.schedule.idle()
+  assert.equal(reads(log.slice(mark)).length, 0, 'a late read is not made')
+  assert.equal((await owner.messenger.links.requests()).length, 0)
+  const [[again]] = [...timers.pending.entries()]
+  timers.fire(again)
   await owner.messenger.links.schedule.idle()
   assert.deepEqual((await owner.messenger.links.requests()).map(r => r.name), ['joe_1'])
   assert.equal((await owner.messenger.links.list())[0].status, 'expired')
@@ -290,7 +342,7 @@ test('links: deleting the group stops its links\' reads; an expired link is read
   const after = manualTimers()
   owner = await h.createPeer({ ...opts, dir: owner.dir, identity: owner.identity, kv: owner.kv, options: { ...opts.options, links: { ...opts.options.links, timers: after } } })
   assert.equal(after.pending.size, 0)
-  const mark = log.length
+  mark = log.length
   await owner.messenger.drainMailbox()
   assert.ok(reads(log.slice(mark)).every(e => e.via === 'own'))
   // Still listed through its grace, so the request can be approved.

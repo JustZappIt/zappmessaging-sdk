@@ -95,6 +95,7 @@ class GroupLinks {
       ids: async () => (await this._links()).filter(l => !l.closed).map(l => l.id),
       timers: timers || messenger.timers,
       random: random || messenger.random,
+      now: () => this.m.now(),
       minMs: readMinMs,
       maxMs: readMaxMs,
       onError: (err) => this.m.emit('warning', err)

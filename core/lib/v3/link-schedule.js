@@ -21,19 +21,25 @@
  *    browser the route class 'mailbox-link-read', http.js), so the transport
  *    can send them apart from the owner's own reads.
  *
+ *  - A read that comes due more than LATE_MS late is not made then: the
+ *    runtime was suspended (a frozen tab, an app in the background), and on
+ *    resume every overdue timer fires at once, as the app drains its own
+ *    mailbox. Its delay is drawn afresh from that moment instead.
+ *
  * The messenger starts it in ready() and stops it in close(); lock, sign-out
  * and purge all close the messenger. A link that is revoked, deleted with its
  * group, pruned or closed after expiry is not read again. A read that fails
  * is tried again at the link's next random moment.
  *
- * `timers` and `random` (n => an integer in [0, n)) are injected, so the
- * timing is testable.
+ * `timers`, `now` and `random` (n => an integer in [0, n)) are injected, so
+ * the timing is testable.
  */
 
 const sodium = require('sodium-universal')
 
 const READ_MIN_MS = 60 * 1000
 const READ_MAX_MS = 3 * 60 * 1000
+const LATE_MS = 30 * 1000
 
 const uniform = (n) => sodium.randombytes_uniform(n)
 
@@ -44,11 +50,12 @@ class LinkSchedule {
    * @param {() => Promise<string[]>} o.ids the links to read at start
    * @param {{ setTimeout: Function, clearTimeout: Function }} o.timers
    * @param {(n: number) => number} [o.random]
+   * @param {() => number} [o.now]
    * @param {number} [o.minMs]
    * @param {number} [o.maxMs]
    * @param {(err: Error) => void} [o.onError]
    */
-  constructor ({ read, ids, timers, random, minMs = READ_MIN_MS, maxMs = READ_MAX_MS, onError = () => {} }) {
+  constructor ({ read, ids, timers, random, now = Date.now, minMs = READ_MIN_MS, maxMs = READ_MAX_MS, onError = () => {} }) {
     if (!Number.isSafeInteger(minMs) || !Number.isSafeInteger(maxMs) || minMs < 0 || maxMs < minMs) {
       throw new Error('v3: link read delays must be 0 <= min <= max')
     }
@@ -56,12 +63,13 @@ class LinkSchedule {
     this.ids = ids
     this.timers = timers
     this.random = random || uniform
+    this.now = now
     this.minMs = minMs
     this.maxMs = maxMs
     this.onError = onError
     this.running = false
     this.stopped = false
-    this._timers = new Map() // link id -> timeout handle
+    this._timers = new Map() // link id -> { handle, at } (when it is due)
     this._reads = new Set() // reads in flight
   }
 
@@ -81,16 +89,18 @@ class LinkSchedule {
   /** Plan the next read of one link, unless one is planned. */
   add (id) {
     if (!this.running || this._timers.has(id)) return
-    const handle = this.timers.setTimeout(() => this._fire(id, handle), this.delay())
-    this._timers.set(id, handle)
+    const ms = this.delay()
+    const plan = { handle: null, at: this.now() + ms }
+    plan.handle = this.timers.setTimeout(() => this._fire(id, plan), ms)
+    this._timers.set(id, plan)
   }
 
   /** Read the link no more (revoked, deleted, pruned). */
   remove (id) {
-    const handle = this._timers.get(id)
-    if (handle === undefined) return
+    const plan = this._timers.get(id)
+    if (plan === undefined) return
     this._timers.delete(id)
-    this.timers.clearTimeout(handle)
+    this.timers.clearTimeout(plan.handle)
   }
 
   /** Links with a read planned. */
@@ -98,10 +108,11 @@ class LinkSchedule {
     return [...this._timers.keys()]
   }
 
-  _fire (id, handle) {
-    if (this._timers.get(id) !== handle) return // cleared meanwhile
+  _fire (id, plan) {
+    if (this._timers.get(id) !== plan) return // cleared meanwhile
     this._timers.delete(id)
     if (!this.running) return
+    if (this.now() - plan.at > LATE_MS) return this.add(id) // resumed from a suspension: drawn afresh
     const read = (async () => {
       let again = true
       try {
@@ -124,10 +135,10 @@ class LinkSchedule {
   async stop () {
     this.running = false
     this.stopped = true
-    for (const handle of this._timers.values()) this.timers.clearTimeout(handle)
+    for (const plan of this._timers.values()) this.timers.clearTimeout(plan.handle)
     this._timers.clear()
     await this.idle()
   }
 }
 
-module.exports = { LinkSchedule, READ_MIN_MS, READ_MAX_MS }
+module.exports = { LinkSchedule, READ_MIN_MS, READ_MAX_MS, LATE_MS }
