@@ -13,7 +13,7 @@ const nodePath = require('path')
 const b4a = require('b4a')
 const native = require('sodium-native')
 const fill = require('../lib/browser/sodium')
-const { corePost, jsonCall, ROUTE_CLASSES } = require('../lib/browser/http')
+const { corePost, jsonCall, ROUTE_CLASSES, LINK_ROUTE_CLASSES } = require('../lib/browser/http')
 const { RelayLinks } = require('../lib/browser/relay-links')
 const { OnlineSet } = require('../lib/v3/online')
 const { IdbKV } = require('../lib/browser/idb-kv')
@@ -151,6 +151,13 @@ test('http seam: each core route goes under its own class, as JSON', async () =>
     assert.deepEqual(JSON.parse(c.body), { a: 1 })
   }
   await assert.rejects(post('v3/elsewhere', {}), /no route class/)
+
+  // A group link's reads: the same paths under their own class, and nothing else.
+  calls.length = 0
+  const linkPost = corePost(request, { classes: LINK_ROUTE_CLASSES })
+  for (const route of ['v3/list', 'v3/ack']) await linkPost(route, {})
+  assert.deepEqual(calls.map(c => [c.path, c.cls]), [['/v3/list', 'mailbox-link-read'], ['/v3/ack', 'mailbox-link-read']])
+  await assert.rejects(linkPost('v3/put', {}), /no route class/)
 })
 
 test('http seam: a refusal keeps its status, an empty answer is {}', async () => {
