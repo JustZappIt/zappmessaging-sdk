@@ -379,7 +379,12 @@ class MediaUploads {
   }
 
   async _upload (rec, core) {
-    if (this.links.has(rec.core) || rec.dropped) return
+    if (rec.dropped) return
+    // A link whose stream has gone (the relay link dropped) never comes back
+    // by itself, and would keep its slot: close it, and open a fresh one.
+    const open = this.links.get(rec.core)
+    if (open && open.link && (open.link.stream.destroying || open.link.stream.destroyed)) await this._closeLink(rec.core)
+    if (this.links.has(rec.core)) return
     const release = this.M.slots.acquire()
     if (!release) return // two links are busy: the next tick tries again
     const slot = { link: null, release }

@@ -50,6 +50,35 @@ test('a record naming a conversation core is never deleted or purged with the ch
   assert.ok(b.messenger.sync.entry(writer.key))
 })
 
+test('a dead upload link is reopened, not held with its slot forever', async t => {
+  const { a, b, conv, skew } = await setup(t)
+  await goOffline(a, b, conv, skew)
+  const client = a.messenger.blind
+  const connect = client.connect.bind(client)
+  let target = null
+  let killed = false
+  client.connect = async (keyPair) => {
+    const link = await connect(keyPair)
+    return {
+      ...link,
+      addCore: async (key) => {
+        if (!killed && b4a.toString(key, 'hex') === target) {
+          killed = true
+          link.stream.destroy() // the relay link dropped
+          return
+        }
+        return link.addCore(key)
+      }
+    }
+  }
+  const { bytes, meta } = JPEG()
+  const sent = await a.messenger.media.send(conv, bytes, meta)
+  target = sent.ref
+  await untilState(a, conv, sent.ref, 'sent')
+  assert.ok(killed)
+  await until(() => a.messenger.media.slots.used === 0, { what: 'slots released' })
+})
+
 test('delete during a download: the chat goes, and the media core with it', async t => {
   const { a, b, conv } = await setup(t)
   const { core, descriptor } = await forged(a, conv, fx.jpeg(640, 480, 100 * 1000), {}, { serve: false })
