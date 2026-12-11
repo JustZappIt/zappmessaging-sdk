@@ -152,7 +152,8 @@ class MediaUploads {
 
   /** Retry a failed send: the hold, the upload, or the descriptor. */
   retry (rec) {
-    if (rec.state !== 'failed') return
+    // 'gone' (its core left this device) has ended: nothing would run it again.
+    if (rec.state !== 'failed' || rec.ended) return
     rec.state = rec.message ? 'sending' : 'uploading'
     rec.reason = null
     rec.failures = 0

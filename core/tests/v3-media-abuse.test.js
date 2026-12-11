@@ -191,3 +191,14 @@ test('delete during a download: the chat goes, and the media core with it', asyn
   assert.equal(await stored(b.store, descriptor.core.key), false)
   await until(() => b.messenger.media.in.active.size === 0, { what: 'the download stopped' })
 })
+
+test('retry: a send whose core left the device stays failed', async t => {
+  const { a, conv } = await setup(t)
+  const { bytes, meta } = JPEG()
+  const sent = await a.messenger.media.send(conv, bytes, meta)
+  await untilState(a, conv, sent.ref, 'delivered')
+  const rec = a.messenger.media.records.get(sent.ref)
+  Object.assign(rec, { state: 'failed', reason: 'gone', ended: true })
+  a.messenger.media.retry(conv, sent.ref)
+  assert.deepEqual([rec.state, rec.reason], ['failed', 'gone'])
+})
