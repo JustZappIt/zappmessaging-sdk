@@ -313,13 +313,30 @@ test('links: limits, lifetime, expiry with a grace for waiting requests, and del
   await assert.rejects(owner.messenger.links.create(conv), /too many links/)
   assert.equal(wire.inspectLink(links[0].token).name, 'Club')
 
+  // A hand-made request dated ts, deposited by `peer` on links[0].
+  const parsed0 = wire.parseLink(links[0].token)
+  const forge = (peer, ts) => peer.messenger.mailbox.deposit(b4a.toString(parsed0.rendezvous, 'hex'),
+    wire.createJoinRequest({ secret: parsed0.secret, rendezvous: parsed0.rendezvous, joiner: peer.identity.publicKey, ts }))
+  const early = await h.createPeer({ now })
+  await forge(early, links[0].createdAt - HOUR) // dated before the link existed
+  await owner.messenger.drainMailbox()
+  assert.deepEqual(await owner.messenger.links.requests(), [], 'dated before the link: ignored')
+
   // Asked before expiry, read after it: still listed, and approvable, during the grace.
   const req = await joiner.messenger.links.request(links[0].token)
   clock.offset = DAY + HOUR
   await assert.rejects(joiner.messenger.links.request(links[1].token), (err) => err.code === 'EXPIRED')
+  const late = await h.createPeer({ now })
+  await forge(late, now()) // dated after the expiry
   await owner.messenger.drainMailbox()
   assert.equal((await owner.messenger.links.list())[0].status, 'expired')
-  assert.deepEqual((await owner.messenger.links.requests()).map(r => r.id), [req.id])
+  assert.deepEqual((await owner.messenger.links.requests()).map(r => r.id), [req.id], 'dated after the expiry: ignored')
+  // That read was the last: a request backdated into the link's lifetime is never read.
+  const sneak = await h.createPeer({ now })
+  await forge(sneak, links[0].expiresAt - HOUR)
+  await owner.messenger.drainMailbox()
+  assert.deepEqual((await owner.messenger.links.requests()).map(r => r.id), [req.id], 'not read after the expiry')
+  assert.equal(queued(h, links[0].token), 1, 'left on the server')
   await owner.messenger.links.approve(req.id)
   await joiner.messenger.drainMailbox()
   assert.ok(joiner.messenger.conversation(conv), 'opened inside the grace')

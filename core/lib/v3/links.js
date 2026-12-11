@@ -22,6 +22,7 @@
  *    and later deposits are never read (the mailbox drops them at 30 days).
  *  - An expired link takes no new requests but stays listed for GRACE_MS, so
  *    requests that came before it expired can still be approved; then it goes.
+ *    Its mailbox is read once more after the expiry, then never again.
  *
  * Abuse (identities are free to mint; every deposit costs proof of work and
  * meets the mailbox's per-recipient limits):
@@ -269,15 +270,27 @@ class GroupLinks {
     await this._serial(() => this._prune())
     const handled = []
     for (const link of await this._links()) {
+      if (link.closed) continue
+      const startedAt = this.m.now()
       const identity = wire.rendezvousKeyPair(b4a.from(link.seed, 'hex'))
       const box = new SealedMailbox({ identity, post: this.m.mailbox.post, stamp: this.m.mailbox.stamp, now: this.m.now })
       try {
         handled.push(...await box.drain((entry) => this._serial(() => this._onEntry(link.id, entry))))
+        // The mailbox has no deposit time and a request's ts is the joiner's
+        // word, so a link holder could backdate one for as long as we kept
+        // reading. One full read after the expiry takes in what came in time;
+        // after it the link's mailbox is never read again.
+        if (startedAt > link.expiresAt + CLOCK_SKEW_MS) await this._serial(() => this._close(link.id))
       } catch (err) {
         this.m.emit('warning', err)
       }
     }
     return handled
+  }
+
+  async _close (linkId) {
+    const link = await this.kv.get(LINK_PREFIX + linkId)
+    if (link && !link.closed) await this._put({ ...link, closed: true })
   }
 
   /** One mailbox entry of a link. True: done with it (acknowledged). */
