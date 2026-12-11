@@ -14,7 +14,7 @@ const { createHarness, until, inbox, FAST } = require('./helpers/v3-harness')
 const wire = require('../lib/v3/link-wire')
 const kdf = require('../lib/v3/kdf')
 const records = require('../lib/v3/records')
-const { MAX_LINKS_PER_GROUP, GRACE_MS } = require('../lib/v3/links')
+const { MAX_LINKS_PER_GROUP, MAX_LINKS, GRACE_MS } = require('../lib/v3/links')
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
@@ -360,6 +360,13 @@ test('links: limits, lifetime, expiry with a grace for waiting requests, and del
   await owner.messenger.deleteConversation(conv)
   assert.deepEqual(await owner.messenger.links.list(), [])
   assert.equal(await owner.kv.get('v3/link/' + fresh.id), null)
+
+  // At most MAX_LINKS in all, across groups.
+  for (let made = 0; made < MAX_LINKS;) {
+    const group = await owner.messenger.createGroup({ name: 'g' + made })
+    for (let i = 0; i < MAX_LINKS_PER_GROUP && made < MAX_LINKS; i++, made++) await owner.messenger.links.create(group)
+  }
+  await assert.rejects(owner.messenger.links.create(await owner.messenger.createGroup({ name: 'one more' })), /too many group links/)
 })
 
 test('links: the app can still refuse an answer (a blocked owner): nothing opens', { timeout: 60000 }, async (t) => {
