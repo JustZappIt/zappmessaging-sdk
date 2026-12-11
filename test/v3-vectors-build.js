@@ -20,6 +20,7 @@ const { ConversationState } = require('../core/lib/v3/conversation-state')
 const { ackToken, tokenHash } = require('../core/lib/v3/ack-tokens')
 const hold = require('../core/lib/v3/hold')
 const { validateInvite } = require('../core/lib/v3/invites')
+const linkWire = require('../core/lib/v3/link-wire')
 const { directConversationId } = kdf
 
 const hex = (buf) => b4a.toString(buf, 'hex')
@@ -38,7 +39,8 @@ const INPUTS = Object.freeze({
   claimLengths: [3, 0],
   mailboxPayload: { v: 3, t: 'vector', ts: 1796817600000, text: 'sealed to bob' },
   hold: { seq: 1796817600001, start: 1, budget: 1048576, ackLength: 3 },
-  rekeyGroupId: hex(fill(32, 0x0b))
+  rekeyGroupId: hex(fill(32, 0x0b)),
+  link: { secret: hex(fill(32, 0x21)), rendezvousSeed: hex(fill(32, 0x22)), nonce: hex(fill(16, 0x23)), expiresAt: 1797422400000, name: 'Vectors', joinerName: 'bob_v3', rename: 'renamed' }
 })
 
 function identities () {
@@ -103,6 +105,15 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
   const join = validateInvite({ v: 3, t: 'group-join', ts: now, conv: kdf.groupConversationId(groupId), epoch: 1, core: rekeyBinding })
 
   const auth = mailbox.createAuthRequest(bob, 'list', [], now, b4a.from(INPUTS.authNonce, 'hex'))
+
+  // Group links: Alice's link, Bob's request on it, and Alice's approval.
+  const L = INPUTS.link
+  const linkSecret = b4a.from(L.secret, 'hex')
+  const rendezvous = linkWire.rendezvousKeyPair(b4a.from(L.rendezvousSeed, 'hex'))
+  const linkToken = linkWire.encodeLink({ secret: linkSecret, rendezvous: rendezvous.publicKey, expiresAt: L.expiresAt, name: L.name })
+  const linkId = linkWire.linkIdOf(linkSecret)
+  const joinRequest = linkWire.createJoinRequest({ secret: linkSecret, rendezvous: rendezvous.publicKey, joiner: bob.publicKey, nonce: b4a.from(L.nonce, 'hex'), ts: now, name: L.joinerName })
+  const admit = linkWire.signAdmit(rendezvous, { linkId, joiner: bob.publicKey, nonce: L.nonce, owner: alice.publicKey, conv: kdf.groupConversationId(groupId) })
 
   const wireSamples = {
     claims: [claim],
@@ -178,6 +189,19 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
       invite: rekey,
       join,
       box: existing?.rekey?.box || (fresh ? hex(mailbox.sealEnvelope(alice, bobHex, rekey)) : null)
+    },
+    groupLink: {
+      token: linkToken,
+      url: linkWire.linkUrl('https://app.justzappit.xyz', linkToken),
+      linkId: hex(linkId),
+      rendezvous: hex(rendezvous.publicKey),
+      mailboxTag: hex(kdf.mailboxRecipientTag(rendezvous.publicKey)),
+      conv: kdf.groupConversationId(groupId),
+      request: joinRequest,
+      requestBox: existing?.groupLink?.requestBox || (fresh ? hex(mailbox.sealEnvelope(bob, hex(rendezvous.publicKey), joinRequest)) : null),
+      admit,
+      withdrawal: linkWire.createWithdrawal({ nonce: L.nonce, ts: now }),
+      renamed: records.validateRecord({ v: 3, t: 'group_renamed', ts: now, name: L.rename })
     },
     mailbox: {
       authRequest: auth,

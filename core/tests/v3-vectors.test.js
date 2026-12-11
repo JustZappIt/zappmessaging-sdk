@@ -75,3 +75,29 @@ test('the M4b vectors verify: neighbours, ack token, hold, ack, re-key invite', 
   const groupCtx = b4a.from(vectors.rekey.groupContext, 'hex')
   assert.ok(records.verifyCoreBinding(vectors.rekey.join.core, vectors.identities.alice, groupCtx))
 })
+
+test('the group link vectors parse, open and verify', () => {
+  const { alice, bob } = identities()
+  const v = vectors.groupLink
+  const linkWire = require('../lib/v3/link-wire')
+  const kdf = require('../lib/v3/kdf')
+  const link = linkWire.parseLink(v.url)
+  assert.equal(b4a.toString(link.rendezvous, 'hex'), v.rendezvous)
+  assert.equal(link.name, vectors.inputs.link.name)
+  assert.equal(link.expiresAt, vectors.inputs.link.expiresAt)
+  assert.equal(b4a.toString(linkWire.linkIdOf(link.secret), 'hex'), v.linkId)
+  assert.equal(b4a.toString(kdf.mailboxRecipientTag(link.rendezvous), 'hex'), v.mailboxTag)
+
+  // Only the rendezvous key opens Bob's request; the MAC checks out against the link secret.
+  const rendezvous = linkWire.rendezvousKeyPair(b4a.from(vectors.inputs.link.rendezvousSeed, 'hex'))
+  const opened = mailbox.openEnvelope(rendezvous, b4a.from(v.requestBox, 'hex'))
+  assert.equal(opened.sender, vectors.identities.bob)
+  assert.deepEqual(opened.payload, v.request)
+  assert.deepEqual(linkWire.openJoinRequest(opened.payload, { secret: link.secret, rendezvous: link.rendezvous, joiner: bob.publicKey }), { nonce: v.request.nonce, ts: v.request.ts, name: v.request.name })
+  assert.throws(() => mailbox.openEnvelope(alice, b4a.from(v.requestBox, 'hex')))
+
+  assert.equal(linkWire.verifyAdmit(v.admit, link.rendezvous, { joiner: bob.publicKey, owner: alice.publicKey, conv: v.conv }), true)
+  assert.equal(linkWire.verifyAdmit(v.admit, link.rendezvous, { joiner: alice.publicKey, owner: alice.publicKey, conv: v.conv }), false)
+  assert.deepEqual(linkWire.openWithdrawal(v.withdrawal), { nonce: v.request.nonce })
+  assert.deepEqual(records.validateRecord(v.renamed), v.renamed)
+})
