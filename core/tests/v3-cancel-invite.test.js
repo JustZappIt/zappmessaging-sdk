@@ -5,7 +5,7 @@
  * pending, writes a removal record, and re-keys without it, through the
  * removal path. The invitee keeps only the secret its invite carried: it
  * gets no re-key, learns no core of the new epoch, and its late join is
- * ignored.
+ * ignored. It gets a `group-cancel` instead, so it knows (v3-cancel-notice).
  */
 
 const test = require('node:test')
@@ -47,14 +47,20 @@ test('cancelInvite: the invitee is dropped and the group re-keys without it', { 
   assert.ok(!(x.hex in state.rekeyWaiting))
   const rekeyTo = h.server.deposits.slice(before).map(d => d.to)
   assert.ok(rekeyTo.includes(tagOf(a)), 'a gets the new secret')
-  assert.ok(!rekeyTo.includes(tagOf(x)), 'x does not')
+  assert.equal(rekeyTo.filter(to => to === tagOf(x)).length, 1, 'x gets only the cancel notice')
   // a read the removal-style record: it holds its sends for the new key (M4).
   await until(() => waits.includes('waiting'), { what: 'a read the removal record' })
 
-  // x opens its old invite late: it is on the old secret, its join is ignored.
+  // x opens its old invite late: it is on the old secret, its join is
+  // ignored, and the cancel notice right behind it closes the group (or the
+  // owner's removal record does, if x reads it from a first).
+  const removed = []
+  x.messenger.on('removed', (e) => removed.push(e))
   await x.messenger.drainMailbox()
   const xState = x.messenger.conversation(conv)
   assert.equal(xState.epoch, 0)
+  assert.ok(xState.removed)
+  assert.deepEqual(removed.map(e => e.conversationId), [conv])
   await owner.messenger.drainMailbox()
   assert.ok(!owner.messenger.conversation(conv).isMember(x.hex), 'the late join is not admitted')
 

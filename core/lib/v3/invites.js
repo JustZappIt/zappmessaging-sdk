@@ -34,6 +34,12 @@
  *       earlier epochs' groupIds the member was there for, so a member that
  *       slept through a re-key can still read that epoch's cores.
  *
+ *   { v: 3, t: 'group-cancel', conv, epoch, ts }
+ *       From the owner only, to an invitee whose invite it cancelled at
+ *       `epoch` (cancelInvite). The invitee flags a held invite of that epoch
+ *       or older as cancelled, or, if it already opened one, treats the group
+ *       as one it was removed from.
+ *
  * The sender's identity comes from the envelope's signature, never from the
  * payload, and every core binding is checked against its claimed writer by
  * ConversationState.setCore before use.
@@ -44,7 +50,7 @@ const { normalizeBinding } = require('./records')
 const { normalizeAdmit } = require('./link-wire')
 
 const VERSION = 3
-const TYPES = Object.freeze({ DM: 'dm-invite', GROUP: 'group-invite', JOIN: 'group-join', REKEY: 'group-rekey' })
+const TYPES = Object.freeze({ DM: 'dm-invite', GROUP: 'group-invite', JOIN: 'group-join', REKEY: 'group-rekey', CANCEL: 'group-cancel' })
 const MAX_GROUP_MEMBERS = 100
 const MAX_NAME_BYTES = 64
 const HEX32 = /^[0-9a-f]{64}$/
@@ -147,6 +153,8 @@ function validateInvite (payload) {
           .filter(p => p.epoch < epoch)
       }
     }
+    case TYPES.CANCEL:
+      return { v: VERSION, t: TYPES.CANCEL, ts: payload.ts, conv: convId(payload.conv, true), epoch: epochOf(payload.epoch) }
     case TYPES.JOIN:
       if (typeof payload.conv !== 'string' || payload.conv.length > 64) throw new Error('invite: bad conversation')
       return { v: VERSION, t: TYPES.JOIN, ts: payload.ts, conv: payload.conv, core: binding(payload.core, true), epoch: epochOf(payload.epoch) }
