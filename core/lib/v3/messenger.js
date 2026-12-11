@@ -217,7 +217,7 @@ class Messenger extends EventEmitter {
   /**
    * Invites waiting for the user: requests the app held (acceptInvite
    * answered 'hold'; reason 'request') and invites to deleted conversations
-   * (reason 'deleted'). [{ conversationId, kind, reason, from, name, at }]
+   * (reason 'deleted'). [{ conversationId, kind, reason, from, name, at, cancelled }]
    */
   pendingInvites () {
     return this.deletion.pending()
