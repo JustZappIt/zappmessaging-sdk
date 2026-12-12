@@ -10,7 +10,7 @@
  *   post(path, body)   real HTTP to the API (err.status on refusal)
  *   connect({keyPair}) a Noise link; addCore(key) is blind-peering's
  *                      `add-core` RPC, so a refusal comes back as an error
- *   stamp({core, budget}) the shared proof of work at the server's bits
+ *   stamp({core, budget, ts}) the shared proof of work at the server's bits
  *
  * `clock.offset` moves the API's clock, so tests can skip 30 days in a line.
  */
@@ -103,7 +103,7 @@ async function startRealBlindPeer (t, opts = {}) {
       publicKey: blindPeer.swarm.keyPair.publicKey,
       post: (route, body) => post(route, body),
       connect: ({ keyPair }) => connect({ keyPair, host }),
-      stamp: ({ core, budget }) => stampHold({ core, budget }, { bits: api.config.powBits })
+      stamp: (hold) => stampHold(hold, { bits: api.config.powBits })
     }
   }
 

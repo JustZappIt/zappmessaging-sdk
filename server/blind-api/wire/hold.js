@@ -41,6 +41,9 @@
  * - `ts` is signed, and a hold more than 10 minutes old (or 2 minutes in the
  *   future) is refused. With the 30-day `{core, lastSeq}` stub the server
  *   keeps after a purge, a replayed hold is refused either way (T-15).
+ *   `ts` also names the hold's stamp period (`holdPeriod`, HOLD_PERIOD_MS):
+ *   the proof of work must be bound to it (pow.js), and a held core lapses
+ *   once its last stamp is two periods old (SR H5).
  * - `start` is the first block not yet acknowledged by every recipient.
  * - `budget` is the byte budget the writer declares (plan g): the blind peer
  *   refuses blocks beyond it, and proof of work scales with it (`pow`, M8).
@@ -73,6 +76,10 @@ const KINDS = Object.freeze(['text', 'media'])
 const PATHS = Object.freeze({ HOLD: 'v3/blind/hold', ACK: 'v3/blind/ack' })
 const HOLD_MAX_AGE_MS = 10 * 60 * 1000
 const HOLD_MAX_FUTURE_MS = 2 * 60 * 1000
+// A hold's proof of work pays for one period (pow.js, SR H5). It is as long
+// as the blind peer's 30-day cap, so a stamp never runs out before the
+// blocks it covers would have aged out anyway.
+const HOLD_PERIOD_MS = 30 * 24 * 60 * 60 * 1000
 // A group has at most 100 members, so at most 99 recipients.
 const MAX_TOKENS = 99
 const BUDGET_UNIT = 1024 * 1024
@@ -126,6 +133,12 @@ function holdBytes ({ coreKey, seq, ts, start, budget, tokens, kind }) {
   const index = KINDS.indexOf(kind)
   if (index < 0) throw new Error('hold: bad kind')
   return b4a.concat([PREFIX_KIND, b4a.from([index]), head, ...tokens])
+}
+
+/** The stamp period of a hold signed at `ts` (ms): whole HOLD_PERIOD_MS since the epoch. */
+function holdPeriod (ts) {
+  if (!Number.isSafeInteger(ts) || ts < 0) throw new Error('hold: bad ts')
+  return Math.floor(ts / HOLD_PERIOD_MS)
 }
 
 function sortedTokens (list) {
@@ -237,6 +250,7 @@ module.exports = {
   KINDS,
   PATHS,
   HOLD_MAX_AGE_MS,
+  HOLD_PERIOD_MS,
   MAX_TOKENS,
   MAX_BUDGET,
   BUDGET_UNIT,
@@ -244,6 +258,7 @@ module.exports = {
   checkManifest,
   holdBytes,
   budgetFor,
+  holdPeriod,
   signHold,
   verifyHold,
   ackBody,

@@ -13,8 +13,9 @@
  *     connect ({ keyPair }) → Promise<link>
  *                                   // a replication link to the blind peer under keyPair:
  *                                   // { stream, addCore (coreKey) → Promise, close () → Promise }
- *     stamp? ({ core, budget }) → Promise<any>
- *                                   // proof of work for a hold, scaled with the budget (plan g, M8)
+ *     stamp? ({ core, budget, ts }) → Promise<any>
+ *                                   // proof of work for a hold, scaled with the budget and bound
+ *                                   // to the period of the hold's ts (plan g, M8, SR H5: pow.js stampHold)
  *   }
  *
  * - `stream` is a NoiseSecretStream whose remote key is `publicKey`; cores
@@ -44,7 +45,7 @@ class BlindPeerClient {
 
   async hold (body) {
     const request = { ...body }
-    if (this._stamp) request.pow = await this._stamp({ core: body.core, budget: body.budget })
+    if (this._stamp) request.pow = await this._stamp({ core: body.core, budget: body.budget, ts: body.ts })
     return this._post(PATHS.HOLD, request)
   }
 

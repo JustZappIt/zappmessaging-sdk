@@ -6,20 +6,28 @@
  * of the hold's `budget`, so about 0.25 s covers the first MiB and each
  * further MiB costs the same again, up to the 50 MiB budget cap.
  *
- *   units = max(1, ceil(budget / BUDGET_UNIT))
- *   h_i   = BLAKE2b-256("zapp-hold-pow:v1" ‖ core(32) ‖ uint32BE(units)
- *                       ‖ uint32BE(i) ‖ nonce_i(8))           for i < units
+ *   period = floor(ts / HOLD_PERIOD_MS)          the hold's signed ts (hold.js holdPeriod)
+ *   key    = BLAKE2b-256(core(32) ‖ uint32BE(period))
+ *   units  = max(1, ceil(budget / BUDGET_UNIT))
+ *   h_i    = BLAKE2b-256("zapp-hold-pow:v2" ‖ key(32) ‖ uint32BE(units)
+ *                        ‖ uint32BE(i) ‖ nonce_i(8))          for i < units
  *   valid when every h_i starts with at least `bits` zero bits
  *
- *   pow = { v: 1, bits, nonces: [hex(nonce_i) …] }
+ *   pow = { v: 2, bits, period, nonces: [hex(nonce_i) …] }
  *
- * The stamp binds the core key and the budget only, not `seq` or `ts`, so the
- * server checks it with no state, and a writer can reuse one for every later
- * hold of the same core at the same budget (a membership change costs no new
- * work). Each new core key, and each larger budget, costs fresh work: that is
- * what makes filling the blind peer with junk cores expensive. The client is
- * the hold.js `stamp` seam (BlindPeerClient); the server is M8
- * (server/blind-api), which uses this same file.
+ * The stamp binds the core key, the budget's units and the stamp period, not
+ * `seq`, so the server checks it with no state: `period` must be the period
+ * of the hold's own `ts`, which verifyHold keeps within minutes of the
+ * server's clock. Within a period a writer may reuse one for every hold of
+ * the same core at the same units (a membership change costs no new work).
+ * Each new core key, each larger budget and each new period costs fresh
+ * work: that is what makes filling the blind peer with junk cores
+ * expensive, and, with the server letting a record lapse once its last stamp
+ * is two periods old (server/blind-api/holds.js), what makes keeping it full
+ * cost fresh work every period (SR H5; v1 stamps bound no period, so one
+ * stamp held a core for good). The client is the hold.js `stamp` seam
+ * (BlindPeerClient); the server is M8 (server/blind-api), which uses this
+ * same file.
  *
  * A sealed mailbox deposit (M7, plan g) is stamped the same way, under its
  * own prefix, over the deposit itself rather than a core:
@@ -40,11 +48,12 @@
 const sodium = require('sodium-universal')
 const b4a = require('b4a')
 const { writeUintBE, toKey, hash } = require('./kdf')
-const { BUDGET_UNIT, MAX_BUDGET } = require('./hold')
+const { BUDGET_UNIT, MAX_BUDGET, holdPeriod } = require('./hold')
 const { MAX_BOX_BYTES } = require('./mailbox')
 
-const VERSION = 1
-const PREFIX = b4a.from('zapp-hold-pow:v1')
+const VERSION = 1 // deposit stamps
+const HOLD_VERSION = 2 // hold stamps, bound to a period (SR H5)
+const PREFIX = b4a.from('zapp-hold-pow:v2')
 // About 0.25 s per unit in a browser worker at ~1M BLAKE2b/s (UNVERIFIED on
 // low-end phones; the server's required bits are configurable).
 const DEFAULT_BITS = 18
@@ -91,6 +100,14 @@ function unitBits (input, nonce, out) {
   return leadingZeroBits(out)
 }
 
+/** What a hold stamp hashes in place of the core: the core bound to its period. */
+function holdKey (core, period) {
+  const p = b4a.alloc(4)
+  writeUintBE(p, period, 0, 4)
+  return hash([toKey(typeof core === 'string' ? b4a.from(core, 'hex') : core, 'core key'), p])
+}
+
+/** The nonces for `units` units of `key`, each with at least `bits` zero bits. */
 async function work (key, units, bits, prefix) {
   if (!Number.isInteger(bits) || bits < 0 || bits > MAX_BITS) throw new Error('pow: bad bits')
   const out = b4a.alloc(32)
@@ -106,11 +123,11 @@ async function work (key, units, bits, prefix) {
     }
     nonces.push(b4a.toString(nonce, 'hex'))
   }
-  return { v: VERSION, bits, nonces }
+  return nonces
 }
 
-function check (pow, key, units, bits, prefix) {
-  if (!pow || typeof pow !== 'object' || pow.v !== VERSION) throw new Error('pow: missing')
+function check (pow, key, units, bits, prefix, version) {
+  if (!pow || typeof pow !== 'object' || pow.v !== version) throw new Error('pow: missing')
   if (!Number.isInteger(pow.bits) || pow.bits < bits || pow.bits > MAX_BITS) throw new Error('pow: too weak')
   if (!Array.isArray(pow.nonces) || pow.nonces.length !== units) throw new Error('pow: wrong unit count')
   const out = b4a.alloc(32)
@@ -123,25 +140,31 @@ function check (pow, key, units, bits, prefix) {
 }
 
 /**
- * Stamp a hold (client side). Yields to the event loop now and then, so a
- * worker stays responsive while it works.
- * @param {{ core: string|Buffer, budget: number }} hold
+ * Stamp a hold (client side), for the period of the hold's signed `ts`.
+ * Yields to the event loop now and then, so a worker stays responsive while
+ * it works.
+ * @param {{ core: string|Buffer, budget: number, ts: number }} hold
  * @param {{ bits?: number }} [opts]
  */
-async function stampHold ({ core, budget }, { bits = DEFAULT_BITS } = {}) {
+async function stampHold ({ core, budget, ts }, { bits = DEFAULT_BITS } = {}) {
   if (!Number.isInteger(bits) || bits < 0 || bits > MAX_BITS) throw new Error('pow: bad bits')
-  const coreKey = typeof core === 'string' ? b4a.from(core, 'hex') : core
-  return work(coreKey, unitsFor(budget), bits, PREFIX)
+  if (!Number.isSafeInteger(ts)) throw new Error('pow: the hold\'s ts is required')
+  const period = holdPeriod(ts)
+  const nonces = await work(holdKey(core, period), unitsFor(budget), bits, PREFIX)
+  return { v: HOLD_VERSION, bits, period, nonces }
 }
 
 /**
  * Check a hold's stamp (server side). Throws unless `pow` covers `budget` for
- * `core` with at least `bits` zero bits per unit.
+ * `core` in the period of the hold's `ts`, with at least `bits` zero bits per
+ * unit. Call it with a `ts` verifyHold accepted.
  * @param {any} pow the request's `pow` field
- * @param {{ core: string, budget: number, bits: number }} need
+ * @param {{ core: string, budget: number, bits: number, ts: number }} need
  */
-function verifyHoldStamp (pow, { core, budget, bits }) {
-  return check(pow, b4a.from(core, 'hex'), unitsFor(budget), bits, PREFIX)
+function verifyHoldStamp (pow, { core, budget, bits, ts }) {
+  const period = holdPeriod(ts)
+  if (pow && typeof pow === 'object' && pow.v === HOLD_VERSION && pow.period !== period) throw new Error('pow: wrong period')
+  return check(pow, holdKey(core, period), unitsFor(budget), bits, PREFIX, HOLD_VERSION)
 }
 
 /** Units of work for a sealed deposit of `bytes`. */
@@ -163,7 +186,7 @@ function depositKey (to, box) {
  * @param {{ bits?: number }} [opts]
  */
 async function stampDeposit (box, to, { bits = DEPOSIT_BITS } = {}) {
-  return work(depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX)
+  return { v: VERSION, bits, nonces: await work(depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX) }
 }
 
 /**
@@ -171,11 +194,12 @@ async function stampDeposit (box, to, { bits = DEPOSIT_BITS } = {}) {
  * box filed under this tag with at least `bits` zero bits per unit.
  */
 function verifyDepositStamp (pow, { to, box, bits }) {
-  return check(pow, depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX)
+  return check(pow, depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX, VERSION)
 }
 
 module.exports = {
   VERSION,
+  HOLD_VERSION,
   DEFAULT_BITS,
   MAX_BITS,
   MAX_UNITS,

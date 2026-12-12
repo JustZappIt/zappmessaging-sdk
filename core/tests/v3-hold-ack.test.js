@@ -275,6 +275,82 @@ test('a held core that grows past its declared budget gets a new hold with a lar
   assert.equal(posted[1].budget, 2 * hold.BUDGET_UNIT)
 })
 
+test('a text hold is renewed in a new stamp period only while it has blocks to upload, and not after giving up', async () => {
+  const { Delivery } = require('../lib/v3/delivery')
+  // A period edge relative to now; the clock is injected.
+  const edge = (hold.holdPeriod(Date.now()) + 1) * hold.HOLD_PERIOD_MS
+  let now = edge - 60 * 1000
+  let held = 0
+  const posted = []
+  const client = { hold: async (body) => { posted.push(body) }, heldLength: () => held }
+  const self = hex(alice.publicKey)
+  const b = hex(bob.publicKey)
+  const entry = { key: hex(coreKey), core: { keyPair: writer, byteLength: 100 } }
+  const state = { id: 'c', members: new Map([[self, { current: { key: hex(coreKey) } }]]) }
+  const messenger = { self, identity: alice, emit: () => {}, states: new Map([['c', state]]), views: new Map(), sessions: new Map(), sync: { entry: () => entry } }
+  const delivery = new Delivery({ messenger, client, kv: new MemoryKV(), now: () => now, timers: { setTimeout, clearTimeout, setInterval, clearInterval } })
+  delivery._upload = async () => {}
+  const rec = { conv: 'c', core: hex(coreKey), length: 2, need: { [b]: 2 }, known: {}, sticky: [], pending: [b], registered: false, start: 0, lastSeq: 0, sent: 0, delivered: 0, checks: [], failures: 0, dirty: true }
+  await delivery._evaluate(rec)
+  held = 2 // the blind peer has every block, under this period's stamp
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 1)
+
+  // Next period: those blocks keep their 30 days without a renewal, and
+  // renewing after they aged out would bring them back.
+  now = edge + 1000
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 1, 'nothing left to upload: no renewal')
+  rec.length = 3 // a new message
+  rec.need[b] = 3
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 2, 'a block to upload: renewed, freshly stamped')
+  assert.equal(rec.period, hold.holdPeriod(edge))
+
+  // Refusals made us give up on it: a later period doesn't revive it.
+  now += hold.HOLD_PERIOD_MS
+  rec.length = 4
+  rec.need[b] = 4
+  rec.failures = 10
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 2)
+})
+
+test('a photo still uploading in a new stamp period renews its media hold, freshly stamped, once', async () => {
+  const { MediaUploads } = require('../lib/v3/media-out')
+  // A period edge relative to now; the uploader's clock is injected.
+  const edge = (hold.holdPeriod(Date.now()) + 1) * hold.HOLD_PERIOD_MS
+  let now = edge - 60 * 1000
+  const posted = []
+  const stamped = []
+  const client = new BlindPeerClient({
+    publicKey: b4a.alloc(32, 7),
+    post: async (path, body) => { posted.push(body); return { ok: true } },
+    connect: async () => { throw new Error('not here') },
+    stamp: async (req) => { stamped.push(req); return { v: 2 } }
+  })
+  const b = hex(bob.publicKey)
+  const m = { now: () => now, closed: false, blind: client, identity: alice, sessions: new Map(), states: new Map([['c', { isMember: () => true }]]), _sessionOf: () => {}, emit: () => {} }
+  const M = { m, allowed: () => true, retentionMs: 30 * 24 * 60 * 60 * 1000, tickMs: 5000, checkMs: 30000, records: { put: async () => {} }, changed: () => {} }
+  const uploads = new MediaUploads(M)
+  uploads._upload = async () => {}
+  uploads.cores.set(hex(coreKey), { keyPair: writer, byteLength: 100, key: coreKey, peers: [] })
+  const rec = { core: hex(coreKey), conv: 'c', state: 'uploading', message: null, recipients: [b], known: {}, pending: [b], blocks: 2, registered: false, dirty: true, lastSeq: 0, held: 0, checkAt: 0, failures: 0, retryAt: 0, createdAt: now }
+
+  await uploads._evaluate(rec)
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 1, 'once in a period')
+  assert.deepEqual([posted[0].kind, rec.period], ['media', hold.holdPeriod(edge) - 1])
+  now = edge + 1000
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 2, 'renewed in the new period')
+  assert.equal(hold.holdPeriod(stamped[1].ts), hold.holdPeriod(edge), 'stamped for the hold\'s own ts')
+  assert.equal(stamped[1].ts, posted[1].ts)
+  assert.equal(rec.period, hold.holdPeriod(edge))
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 2)
+})
+
 test('ack queue: acks that fell due while the tab was closed are spread again, not sent together on reopen', async () => {
   const timers = fakeTimers()
   const sent = []

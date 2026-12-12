@@ -8,7 +8,7 @@
  *     storage: { key, name?, indexedDB?, locks?, onerror? },
  *     relay: { links: () => new RelayConnection({ url, route, open, onChange }) },
  *     http: { request: (req) => transport.request(req) },
- *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp: the hold PoW (M8 pow.js)
+ *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp({ core, budget, ts }): the hold PoW (pow.js stampHold)
  *     push: { enabled: true },                    // optional: the P1 push client (web.push, for W15)
  *     sessions: { max: 4 },                       // conversations online at once
  *     media: { allowed: () => boolean },          // photos may travel now: false on the private route

@@ -62,7 +62,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_API_HTTP_HOST` | `127.0.0.1` | Keep on loopback; terminate TLS in front |
 | `BLIND_API_CORS_ORIGINS` | `https://app.justzappit.xyz` | Comma-separated browser origins allowed to call the API |
 | `BLIND_API_DIR` | `$BLIND_PEER_STORAGE/blind-api` | The API's own RocksDB (holds, stubs, arrival times, tombstones) |
-| `BLIND_API_POW_BITS` | `18` | Proof-of-work zero bits per MiB of declared budget |
+| `BLIND_API_POW_BITS` | `18` | Proof-of-work zero bits per MiB of declared budget. A stamp is good for one 30-day period (see "Hold stamps are bound to a period") |
 | `BLIND_API_V2_SWEEP_FROM` | off | ISO date or epoch ms when v2 per-block aging starts; set to the later of W17 + 30 days and deploy + 30 days |
 | `BLIND_API_HOST_DAILY_BYTES` | `200mb` | Bytes one remote address may upload in 24 hours |
 | `BLIND_API_HOST_CAPS` | none | Per-address overrides, `ip=size,…`, for addresses that front many users: the web app's dht-relay. Never Nym exits: web replication arrives through the dht-relay, so an exit here only lifts the cap for UDP tunnelled through a Nym IP-router exit. Such an address carries web traffic only: it may register held cores (bounded by their holds' budgets and proof of work, and not charged to its cap) and no v2 core at all, since the web never registers one. Don't list an address phones connect through |
@@ -169,6 +169,35 @@ and `heldTextPercent` and `heldMediaPercent` (share of each quota), and
 alert on the `blind api alert:` log line or the `alert.textHeld` and
 `alert.mediaHeld` counters, which fire at `BLIND_API_HELD_ALERT_PERCENT`
 (50% by default, the H5 threshold). `heldCores` is still every hold.
+
+### Hold stamps are bound to a period
+
+A hold's proof of work (`wire/pow.js`, stamp `v: 2`) is bound to the core,
+the budget and the 30-day period of the hold's signed `ts`
+(`wire/hold.js` `holdPeriod`: whole 30-day periods since the epoch). The
+server accepts a stamp only for the period of the hold's own `ts`, which is
+already kept within 10 minutes past and 2 minutes ahead of the server's
+clock, so clock skew at a period edge needs nothing more. A stamp from
+another period is refused 403 `pow: wrong period`
+(`holdRefused.wrong-period`).
+
+A held record lapses at the first sweep once its last stamp is two periods
+old, however recent its blocks (`purged.lapsed`): a stamp pays for its own
+period and the next, so at least 30 days and at most 60 (a renewal just
+before a lapse may date its `ts` in the next period). Keeping a core held,
+and so keeping either quota full, costs a fresh stamp per core at least
+every 60 days, where one stamp used to hold a core for good (SR H5). That
+is recurring, not large: at the default bits about 7 CPU-hours per 60 days
+for the whole text quota and minutes for the photo quota, so the 50% alert
+still matters. Web clients renew a hold, freshly stamped, in each new
+period while it has blocks left to upload; blocks uploaded under a stamp of
+their own period keep their whole 30 days. Records stored before this
+change count from their last hold.
+
+Deploy this server before the clients that send period-bound stamps, and
+both before launch: a server from before answers their holds 403
+`pow: missing`, and a client from before (stamps `v: 1`) gets the same from
+this server. Nothing new to configure.
 
 ## What the server can and cannot see
 
