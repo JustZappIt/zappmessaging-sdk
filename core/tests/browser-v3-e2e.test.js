@@ -254,6 +254,7 @@ test('browser seams: to an offline recipient through the blind peer, over the re
   let stats = (await e.relay.stats()).blind
   assert.ok(stats.holds >= 1 && stats.adds >= 1)
   assert.ok(stamps.length >= 1 && stamps[0].core === sent.coreKey && stamps[0].budget > 0, 'each hold is stamped')
+  assert.ok(Number.isSafeInteger(stamps[0].ts), 'for its own ts (the stamp period)')
 
   // B catches up from the blind peer over its own relay link (the messenger
   // may already have started one), then acks over HTTP.

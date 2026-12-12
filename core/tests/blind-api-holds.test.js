@@ -13,7 +13,7 @@ const hold = require('../lib/v3/hold')
 const { stampHold } = require('../lib/v3/pow')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { until, sleep } = require('./helpers/blind-peer-net')
-const { DAY, writerCore, signed, upload, ackOf, arrived } = require('./helpers/blind-api-fixtures')
+const { DAY, writerCore, signed, upload, ackOf, arrived, atPeriodEdge } = require('./helpers/blind-api-fixtures')
 
 const token = () => crypto.randomBytes(32)
 
@@ -115,15 +115,15 @@ test('hold: proof of work scales with the declared budget and binds the core', a
     e => e.status === 403 && e.body.powBits === 6)
   // A stamp for one MiB doesn't cover three.
   const body = await signed(bp, w.core, { tokens, budget: big, pow: false })
-  body.pow = await stampHold({ core: body.core, budget: hold.BUDGET_UNIT }, { bits: 6 })
+  body.pow = await stampHold({ core: body.core, budget: hold.BUDGET_UNIT, ts: body.ts }, { bits: 6 })
   await assert.rejects(bp.post('v3/blind/hold', body), e => e.status === 403 && /unit count/.test(e.message))
   // Another core's stamp doesn't either.
-  body.pow = await stampHold({ core: other.key, budget: big }, { bits: 6 })
+  body.pow = await stampHold({ core: other.key, budget: big, ts: body.ts }, { bits: 6 })
   await assert.rejects(bp.post('v3/blind/hold', body), e => e.status === 403)
   // Too few bits.
-  body.pow = await stampHold({ core: body.core, budget: big }, { bits: 2 })
+  body.pow = await stampHold({ core: body.core, budget: big, ts: body.ts }, { bits: 2 })
   await assert.rejects(bp.post('v3/blind/hold', body), e => e.status === 403 && /too weak/.test(e.message))
-  body.pow = await stampHold({ core: body.core, budget: big }, { bits: 6 })
+  body.pow = await stampHold({ core: body.core, budget: big, ts: body.ts }, { bits: 6 })
   assert.equal(body.pow.nonces.length, 3)
   assert.deepEqual(await bp.post('v3/blind/hold', body), { ok: true })
 })
@@ -158,6 +158,9 @@ test('a hold whose start moves back makes the blind peer fetch again from there'
 
 test('a member who never acks: its blocks are cleared 30 days after they arrived, then the core is purged', async t => {
   const bp = await startRealBlindPeer(t)
+  // At the start of a stamp period: the day-0 stamp is still good on day 51,
+  // so only aging and the cap act here (the writer never renews).
+  atPeriodEdge(bp, 60 * 1000)
   const w = await writerCore(t, 2)
   const a = token()
   await bp.post('v3/blind/hold', await signed(bp, w.core, { tokens: [a] }))

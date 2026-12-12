@@ -15,6 +15,13 @@
  * recipient has it, or it all aged out. A record is also purged when no block
  * arrived within idleHoldMs of its hold, and when neither its hold nor any of
  * its blocks is younger than 30 days (blocks that never arrived can't keep it).
+ * And a record lapses once the stamp of its last hold is two periods old
+ * (wire/hold.js holdPeriod, 30 days each), however recent its blocks: a
+ * stamp is bound to its period (wire/pow.js), so keeping a core held, and so
+ * keeping the held-core quota full, costs fresh work every period (SR H5).
+ * Writers renew in each new period (delivery.js, media-out.js), so an honest
+ * hold only lapses after its writer has been gone for a whole period, by
+ * which time the cap has dropped its blocks anyway.
  *
  * Kinds (wire/hold.js v2): a core is held as text or as media, fixed at its
  * first hold. Each kind has its own quota (maxHeldCores, maxHeldMediaCores)
@@ -23,7 +30,7 @@
  * heldAlertPercent, and again after it falls below nine tenths of that.
  */
 
-const { verifyHold, verifyAck, HOLD_MAX_AGE_MS } = require('./wire/hold')
+const { verifyHold, verifyAck, holdPeriod, HOLD_MAX_AGE_MS } = require('./wire/hold')
 const { verifyHoldStamp } = require('./wire/pow')
 const { agedLength, dropAged, valid } = require('./arrivals')
 const { KeyedLimiter } = require('./limits')
@@ -172,7 +179,7 @@ class HoldService {
       return { ok: true, purged: true }
     }
     try {
-      verifyHoldStamp(body.pow, { core, budget: parsed.budget, bits: this.config.powBits })
+      verifyHoldStamp(body.pow, { core, budget: parsed.budget, bits: this.config.powBits, ts: parsed.ts })
     } catch (err) {
       this.metrics.inc('holdRefused.' + reasonOf(err.message))
       throw new ApiError(403, err.message, { powBits: this.config.powBits })
@@ -203,6 +210,7 @@ class HoldService {
       acks,
       createdAt: record ? record.createdAt : now,
       heldAt: now,
+      period: holdPeriod(parsed.ts), // the period its stamp paid for
       aged: Math.max(record ? record.aged || 0 : 0, stub ? stub.floor || 0 : 0),
       floor: entry.floor
     }
@@ -261,6 +269,12 @@ class HoldService {
     if (sweep && now - newest >= this.config.capMs) return this._purge(core, { seq: rec.seq, aged }, 'cap')
     if (sweep && cps.length === 0 && length === 0 && now - rec.heldAt >= this.config.idleHoldMs) {
       return this._purge(core, { seq: rec.seq, aged }, 'idle')
+    }
+    // A stamp pays for its own period and the next: past that, nothing but a
+    // hold with a fresh stamp keeps the core, not even new blocks. A record
+    // from before periods counts from its last hold.
+    if (sweep && holdPeriod(now) > (rec.period ?? holdPeriod(rec.heldAt)) + 1) {
+      return this._purge(core, { seq: rec.seq, aged }, 'lapsed')
     }
 
     if (entry) entry.floor = floor

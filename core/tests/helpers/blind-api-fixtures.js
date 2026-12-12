@@ -41,7 +41,7 @@ async function writerCore (t, blocks = 3, size = 100) {
 async function signed (bp, core, { tokens, start = 0, budget = hold.BUDGET_UNIT, seq, ts, pow = true, kind = 'text' } = {}) {
   const now = bp.clock.now()
   const body = hold.signHold(core.keyPair, { seq: seq ?? now, ts: ts ?? now, start, budget, tokens: tokens.map(t => tokenHash(t)), kind })
-  if (pow) body.pow = await stampHold({ core: body.core, budget }, { bits: bp.api.config.powBits })
+  if (pow) body.pow = await stampHold({ core: body.core, budget, ts: body.ts }, { bits: bp.api.config.powBits })
   return body
 }
 
@@ -111,4 +111,16 @@ async function arrived (bp, key, n) {
 
 const ackOf = (core, length, token) => hold.ackBody(core.key, length, token)
 
-module.exports = { DAY, hex, tempStore, writerCore, signed, upload, phone, mirrored, blocksHeld, ackOf, arrived }
+/**
+ * Move the API's clock forward to `delta` ms from the start of a stamp
+ * period (hold.js HOLD_PERIOD_MS) at least one whole period ahead, so any
+ * `delta` under a period still moves it forward. Returns that period's
+ * index. Relative to the clock, never a fixed date.
+ */
+function atPeriodEdge (bp, delta = 0) {
+  const edge = (hold.holdPeriod(bp.clock.now()) + 2) * hold.HOLD_PERIOD_MS
+  bp.clock.offset += edge + delta - bp.clock.now()
+  return hold.holdPeriod(edge)
+}
+
+module.exports = { DAY, hex, tempStore, writerCore, signed, upload, phone, mirrored, blocksHeld, ackOf, arrived, atPeriodEdge }

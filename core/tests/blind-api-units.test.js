@@ -10,7 +10,7 @@ const assert = require('node:assert/strict')
 const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const pow = require('../lib/v3/pow')
-const { BUDGET_UNIT, MAX_BUDGET } = require('../lib/v3/hold')
+const { BUDGET_UNIT, MAX_BUDGET, HOLD_PERIOD_MS, holdPeriod } = require('../lib/v3/hold')
 const { drifted } = require('../../scripts/sync-server-wire')
 const config = require('../../server/blind-api/config')
 const { KeyedLimiter, ByteMeter, KeyedMutex } = require('../../server/blind-api/limits')
@@ -24,27 +24,57 @@ test('pow: one unit per started MiB of budget, each bound to the core and the un
   assert.equal(pow.unitsFor(BUDGET_UNIT + 1), 2)
   assert.equal(pow.unitsFor(MAX_BUDGET), MAX_BUDGET / BUDGET_UNIT)
   const c = core()
-  const stamp = await pow.stampHold({ core: c, budget: 3 * BUDGET_UNIT }, { bits: 6 })
+  const ts = Date.now()
+  const stamp = await pow.stampHold({ core: c, budget: 3 * BUDGET_UNIT, ts }, { bits: 6 })
   assert.equal(stamp.nonces.length, 3)
-  assert.equal(pow.verifyHoldStamp(stamp, { core: c, budget: 3 * BUDGET_UNIT, bits: 6 }), 3)
-  assert.equal(pow.verifyHoldStamp(stamp, { core: c, budget: 2 * BUDGET_UNIT + 1, bits: 6 }), 3, 'any budget in the same units')
-  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: 3 * BUDGET_UNIT, bits: 7 }), /too weak/)
-  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: 4 * BUDGET_UNIT, bits: 6 }), /wrong unit count/)
-  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: BUDGET_UNIT, bits: 6 }), /wrong unit count/)
-  assert.throws(() => pow.verifyHoldStamp(stamp, { core: core(), budget: 3 * BUDGET_UNIT, bits: 6 }), /invalid/)
+  assert.equal(pow.verifyHoldStamp(stamp, { core: c, budget: 3 * BUDGET_UNIT, bits: 6, ts }), 3)
+  assert.equal(pow.verifyHoldStamp(stamp, { core: c, budget: 2 * BUDGET_UNIT + 1, bits: 6, ts }), 3, 'any budget in the same units')
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: 3 * BUDGET_UNIT, bits: 7, ts }), /too weak/)
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: 4 * BUDGET_UNIT, bits: 6, ts }), /wrong unit count/)
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: c, budget: BUDGET_UNIT, bits: 6, ts }), /wrong unit count/)
+  assert.throws(() => pow.verifyHoldStamp(stamp, { core: core(), budget: 3 * BUDGET_UNIT, bits: 6, ts }), /invalid/)
+})
+
+test('pow: a hold stamp is bound to the period of the hold\'s ts (SR H5)', async () => {
+  // A period edge relative to now: the stamp is checked against the ts it is given, no clock.
+  const p = holdPeriod(Date.now()) + 1
+  const edge = p * HOLD_PERIOD_MS
+  assert.equal(holdPeriod(edge - 1), p - 1)
+  assert.equal(holdPeriod(edge), p)
+  for (const ts of [-1, 1.5, '1', undefined, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => holdPeriod(ts), /bad ts/)
+
+  const c = core()
+  const need = (ts) => ({ core: c, budget: BUDGET_UNIT, bits: 6, ts })
+  const stamp = await pow.stampHold({ core: c, budget: BUDGET_UNIT, ts: edge - 1 }, { bits: 6 })
+  assert.deepEqual([stamp.v, stamp.period], [pow.HOLD_VERSION, p - 1])
+  // Good for any hold dated in its own period ...
+  assert.equal(pow.verifyHoldStamp(stamp, need(edge - HOLD_PERIOD_MS)), 1)
+  assert.equal(pow.verifyHoldStamp(stamp, need(edge - 1)), 1)
+  // ... and for none dated in the next: that costs fresh work.
+  assert.throws(() => pow.verifyHoldStamp(stamp, need(edge)), /wrong period/)
+  assert.throws(() => pow.verifyHoldStamp({ ...stamp, period: p }, need(edge)), /invalid/, 'relabelling the period redoes no work')
+  const next = await pow.stampHold({ core: c, budget: BUDGET_UNIT, ts: edge }, { bits: 6 })
+  assert.equal(pow.verifyHoldStamp(next, need(edge)), 1)
+  assert.throws(() => pow.verifyHoldStamp(next, need(edge - 1)), /wrong period/, 'nor backwards')
+  // A v1 stamp (no period) is refused, and a client that leaves out ts can't stamp.
+  assert.throws(() => pow.verifyHoldStamp({ v: 1, bits: 6, nonces: stamp.nonces }, need(edge - 1)), /missing/)
+  await assert.rejects(pow.stampHold({ core: c, budget: BUDGET_UNIT }, { bits: 6 }), /ts is required/)
 })
 
 test('pow: malformed stamps are refused, never thrown past the check', () => {
-  const need = { core: core(), budget: BUDGET_UNIT, bits: 4 }
+  const ts = Date.now()
+  const need = { core: core(), budget: BUDGET_UNIT, bits: 4, ts }
+  const v = { v: 2, period: holdPeriod(ts) }
   const bad = [
-    undefined, null, 7, 'x', [], {}, { v: 2, bits: 4, nonces: ['00'] },
-    { v: 1, bits: 'many', nonces: ['0000000000000000'] },
-    { v: 1, bits: 99, nonces: ['0000000000000000'] },
-    { v: 1, bits: 4, nonces: 'zz' },
-    { v: 1, bits: 4, nonces: [12] },
-    { v: 1, bits: 4, nonces: ['xyz'] },
-    { v: 1, bits: 4, nonces: ['00'.repeat(9)] },
-    { v: 1, bits: 4, nonces: Array(5000).fill('0000000000000000') }
+    undefined, null, 7, 'x', [], {}, { v: 3, bits: 4, period: v.period, nonces: ['00'] },
+    { v: 2, bits: 4, period: String(v.period), nonces: ['0000000000000000'] },
+    { ...v, bits: 'many', nonces: ['0000000000000000'] },
+    { ...v, bits: 99, nonces: ['0000000000000000'] },
+    { ...v, bits: 4, nonces: 'zz' },
+    { ...v, bits: 4, nonces: [12] },
+    { ...v, bits: 4, nonces: ['xyz'] },
+    { ...v, bits: 4, nonces: ['00'.repeat(9)] },
+    { ...v, bits: 4, nonces: Array(5000).fill('0000000000000000') }
   ]
   for (const stamp of bad) assert.throws(() => pow.verifyHoldStamp(stamp, need), /^Error: pow: /)
   assert.equal(pow.leadingZeroBits(b4a.from([0, 0, 0x10])), 19)
