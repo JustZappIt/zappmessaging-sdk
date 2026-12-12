@@ -183,13 +183,16 @@ another period is refused 403 `pow: wrong period`
 
 A held record lapses at the first sweep once its last stamp is two periods
 old, however recent its blocks (`purged.lapsed`): a stamp pays for its own
-period and the next, so at least 30 days. Keeping a core held, and so
-keeping either quota full, costs a fresh stamp per core every period, where
-one stamp used to hold a core for good (SR H5). Web clients renew a hold
-still in use, freshly stamped, in each new period; an honest hold lapses
-only after its writer has been away for a whole period, by when the 30-day
-cap has dropped its blocks anyway. Records stored before this change count
-from their last hold.
+period and the next, so at least 30 days and at most 60 (a renewal just
+before a lapse may date its `ts` in the next period). Keeping a core held,
+and so keeping either quota full, costs a fresh stamp per core at least
+every 60 days, where one stamp used to hold a core for good (SR H5). That
+is recurring, not large: at the default bits about 7 CPU-hours per 60 days
+for the whole text quota and minutes for the photo quota, so the 50% alert
+still matters. Web clients renew a hold, freshly stamped, in each new
+period while it has blocks left to upload; blocks uploaded under a stamp of
+their own period keep their whole 30 days. Records stored before this
+change count from their last hold.
 
 Deploy this server before the clients that send period-bound stamps, and
 both before launch: a server from before answers their holds 403

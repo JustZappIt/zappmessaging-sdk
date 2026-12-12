@@ -18,10 +18,10 @@
  * And a record lapses once the stamp of its last hold is two periods old
  * (wire/hold.js holdPeriod, 30 days each), however recent its blocks: a
  * stamp is bound to its period (wire/pow.js), so keeping a core held, and so
- * keeping the held-core quota full, costs fresh work every period (SR H5).
- * Writers renew in each new period (delivery.js, media-out.js), so an honest
- * hold only lapses after its writer has been gone for a whole period, by
- * which time the cap has dropped its blocks anyway.
+ * keeping the held-core quota full, costs fresh work at least every two
+ * periods (SR H5). Writers renew in each new period while they have blocks
+ * to upload (delivery.js, media-out.js), and blocks that arrived under a
+ * stamp of their own period age out before it lapses.
  *
  * Kinds (wire/hold.js v2): a core is held as text or as media, fixed at its
  * first hold. Each kind has its own quota (maxHeldCores, maxHeldMediaCores)
