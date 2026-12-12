@@ -15,6 +15,19 @@
  *   POST v3/blind/hold { v: 1, manifest: base64, core: hex, seq, ts, start,
  *                        budget, tokens: [hex tokenHash], sig: hex, pow? }
  *
+ * A v2 hold also says what kind of core it holds, so the blind peer can give
+ * photos a quota of their own and they never crowd out text (SDK #34 audit):
+ *
+ *   signed = "zapp-hold:v2" ‖ uint8(kind) ‖ (the v1 fields above, unchanged)
+ *   kind   = 0 text, 1 media
+ *
+ *   POST v3/blind/hold { v: 2, kind: 'text' | 'media', ...the v1 fields }
+ *
+ * A v1 hold is a text hold. Text cores keep sending v1, byte for byte, so
+ * nothing the web already ships changes; media cores send v2 with kind
+ * 'media', whose budget is at most one BUDGET_UNIT (a photo fits in one,
+ * media.js MAX_BYTES). The server pins a core's kind at its first hold.
+ *
  * - `manifest` is Hypercore's own manifest encoding. A core key is the hash of
  *   its manifest, not a public key, so the server checks
  *   manifestHash(manifest) == core and verifies `sig` with the manifest's
@@ -52,8 +65,11 @@ const caps = require('hypercore/lib/caps')
 const { writeUintBE, toKey } = require('./kdf')
 const { tokenHash } = require('./ack-tokens')
 
-const VERSION = 1
+const VERSION = 1 // acks, and text holds
+const VERSION_KIND = 2 // holds that name their kind
 const PREFIX = b4a.from('zapp-hold:v1')
+const PREFIX_KIND = b4a.from('zapp-hold:v2')
+const KINDS = Object.freeze(['text', 'media'])
 const PATHS = Object.freeze({ HOLD: 'v3/blind/hold', ACK: 'v3/blind/ack' })
 const HOLD_MAX_AGE_MS = 10 * 60 * 1000
 const HOLD_MAX_FUTURE_MS = 2 * 60 * 1000
@@ -94,15 +110,22 @@ function uint (value, max, what) {
   return value
 }
 
-function holdBytes ({ coreKey, seq, ts, start, budget, tokens }) {
+/**
+ * The signed bytes. `kind` undefined is a v1 (text) hold; 'text' or 'media'
+ * is a v2 hold naming its kind.
+ */
+function holdBytes ({ coreKey, seq, ts, start, budget, tokens, kind }) {
   const head = b4a.alloc(32 + 8 * 4 + 4)
   head.set(toKey(coreKey, 'core key'), 0)
   writeUintBE(head, uint(seq, MAX_UINT48, 'seq'), 32 + 2, 6)
   writeUintBE(head, uint(ts, MAX_UINT48, 'ts'), 40 + 2, 6)
   writeUintBE(head, uint(start, MAX_UINT48, 'start'), 48 + 2, 6)
-  writeUintBE(head, uint(budget, MAX_BUDGET, 'budget'), 56 + 2, 6)
+  writeUintBE(head, uint(budget, kind === 'media' ? BUDGET_UNIT : MAX_BUDGET, 'budget'), 56 + 2, 6)
   writeUintBE(head, tokens.length, 64, 4)
-  return b4a.concat([PREFIX, head, ...tokens])
+  if (kind === undefined) return b4a.concat([PREFIX, head, ...tokens])
+  const index = KINDS.indexOf(kind)
+  if (index < 0) throw new Error('hold: bad kind')
+  return b4a.concat([PREFIX_KIND, b4a.from([index]), head, ...tokens])
 }
 
 function sortedTokens (list) {
@@ -123,16 +146,20 @@ function budgetFor (byteLength) {
 
 /**
  * Build a signed hold. `coreKeyPair` is the writer core's key pair (its
- * manifest signer); `tokens` are token hashes (Buffers).
+ * manifest signer); `tokens` are token hashes (Buffers). `kind` 'media'
+ * makes a v2 media hold; text holds stay v1.
  */
-function signHold (coreKeyPair, { seq, ts, start, budget, tokens }) {
+function signHold (coreKeyPair, { seq, ts, start, budget, tokens, kind = 'text' }) {
+  if (!KINDS.includes(kind)) throw new Error('hold: bad kind')
+  const signedKind = kind === 'text' ? undefined : kind
   const manifest = manifestFor(coreKeyPair.publicKey)
   const coreKey = Hypercore.key(coreKeyPair.publicKey, { version: 1 })
   const sorted = sortedTokens(tokens)
   const sig = b4a.alloc(sodium.crypto_sign_BYTES)
-  sodium.crypto_sign_detached(sig, holdBytes({ coreKey, seq, ts, start, budget, tokens: sorted }), coreKeyPair.secretKey)
+  sodium.crypto_sign_detached(sig, holdBytes({ coreKey, seq, ts, start, budget, tokens: sorted, kind: signedKind }), coreKeyPair.secretKey)
   return {
-    v: VERSION,
+    v: signedKind ? VERSION_KIND : VERSION,
+    ...(signedKind ? { kind: signedKind } : {}),
     manifest: b4a.toString(manifest, 'base64'),
     core: b4a.toString(coreKey, 'hex'),
     seq,
@@ -153,7 +180,9 @@ function signHold (coreKeyPair, { seq, ts, start, budget, tokens }) {
  * @param {number|null} [o.lastSeq] the last accepted seq for this core, from its record or its purge stub
  */
 function verifyHold (body, { now, lastSeq = null }) {
-  if (!body || body.v !== VERSION) throw new Error('hold: unsupported version')
+  if (!body || (body.v !== VERSION && body.v !== VERSION_KIND)) throw new Error('hold: unsupported version')
+  if (body.v === VERSION_KIND ? !KINDS.includes(body.kind) : body.kind !== undefined) throw new Error('hold: bad kind')
+  const signedKind = body.v === VERSION_KIND ? body.kind : undefined
   if (typeof body.core !== 'string' || !HEX32.test(body.core)) throw new Error('hold: bad core')
   if (typeof body.sig !== 'string' || !HEX64.test(body.sig)) throw new Error('hold: bad sig')
   if (typeof body.manifest !== 'string') throw new Error('hold: bad manifest')
@@ -164,12 +193,13 @@ function verifyHold (body, { now, lastSeq = null }) {
   const signer = checkManifest(b4a.from(body.manifest, 'base64'), coreKey)
   const tokens = sortedTokens(body.tokens)
   if (!tokens.every((t, i) => b4a.toString(t, 'hex') === body.tokens[i])) throw new Error('hold: tokens not sorted')
-  const bytes = holdBytes({ coreKey, seq: body.seq, ts: body.ts, start: body.start, budget: body.budget, tokens })
+  const bytes = holdBytes({ coreKey, seq: body.seq, ts: body.ts, start: body.start, budget: body.budget, tokens, kind: signedKind })
   if (!sodium.crypto_sign_verify_detached(b4a.from(body.sig, 'hex'), bytes, signer)) throw new Error('hold: bad signature')
   if (body.ts < now - HOLD_MAX_AGE_MS || body.ts > now + HOLD_MAX_FUTURE_MS) throw new Error('hold: stale')
   if (lastSeq !== null && lastSeq !== undefined && !(body.seq > lastSeq)) throw new Error('hold: replayed')
   return {
     core: body.core,
+    kind: signedKind || 'text',
     signer: b4a.toString(signer, 'hex'),
     seq: body.seq,
     ts: body.ts,
@@ -203,6 +233,8 @@ function verifyAck (body) {
 
 module.exports = {
   VERSION,
+  VERSION_KIND,
+  KINDS,
   PATHS,
   HOLD_MAX_AGE_MS,
   MAX_TOKENS,

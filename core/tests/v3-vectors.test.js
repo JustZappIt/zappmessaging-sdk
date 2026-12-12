@@ -113,3 +113,16 @@ test('the media vector verifies: the bytes are its mediaId, and the binding is A
   assert.throws(() => media.verifyDescriptor(v.descriptor, vectors.identities.alice, vectors.kdf.groupConversationId), (err) => err.code === 'MEDIA_INVALID')
 })
 
+
+test('the media hold vector: v2, kind media, one unit, listing Bob\'s token for the media core', () => {
+  const { bob } = identities()
+  const v = vectors.media.hold
+  const parsed = hold.verifyHold(v.body, { now: vectors.inputs.now })
+  assert.equal(parsed.kind, 'media')
+  assert.equal(parsed.core, vectors.media.descriptor.core.key)
+  assert.equal(parsed.budget, hold.BUDGET_UNIT)
+  const token = ackToken(bob, vectors.identities.alice, b4a.from(parsed.core, 'hex'))
+  assert.deepEqual(parsed.tokens, [b4a.toString(tokenHash(token), 'hex')])
+  assert.ok(v.signedBytes.startsWith(b4a.toString(b4a.from('zapp-hold:v2'), 'hex') + '01'), 'the v2 prefix, then kind 1 (media)')
+  assert.throws(() => hold.verifyHold({ ...v.body, kind: 'text' }, { now: vectors.inputs.now }), /signature/)
+})

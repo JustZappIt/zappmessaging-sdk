@@ -8,8 +8,10 @@
  *   descriptor goes out at once in an ordinary message, and they fetch the
  *   media core directly from us over the conversation's connections;
  * - if anyone is absent, the media core goes to the blind peer first: a
- *   signed `hold` with the absent recipients' ack tokens and its own budget
- *   (one 1 MiB proof-of-work unit), then an upload over a link with a fresh
+ *   signed `hold` (a v2 hold of kind 'media', so the blind peer counts it
+ *   against its photo quota, not text's) with the absent recipients' ack
+ *   tokens and its own budget (one 1 MiB proof-of-work unit), then an
+ *   upload over a link with a fresh
  *   key. Only once the blind peer holds every block does the descriptor go
  *   out (marked `held`), so nobody is ever shown a photo that is nowhere to
  *   be fetched. Until then the send can be cancelled, and nobody saw it.
@@ -364,7 +366,7 @@ class MediaUploads {
     // A hold lists at most MAX_TOKENS: the absent come first (send()).
     const tokens = rec.pending.slice(0, MAX_TOKENS).map(r => tokenHash(ackToken(this.m.identity, r, coreKey)))
     const budget = rec.pending.length ? budgetFor(core.byteLength) : 0
-    const body = signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget, tokens })
+    const body = signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget, tokens, kind: 'media' })
     rec.holding = seq
     try {
       await this.client.hold(body)
@@ -429,7 +431,7 @@ class MediaUploads {
     const core = this.cores.get(rec.core) || await this._openQuiet(rec)
     if (!core) return null
     const seq = Math.max(this.m.now(), rec.lastSeq + 1, (rec.holding || 0) + 1)
-    return signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget: 0, tokens: [] })
+    return signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget: 0, tokens: [], kind: 'media' })
   }
 
   async _openQuiet (rec) {

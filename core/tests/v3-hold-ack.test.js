@@ -77,6 +77,32 @@ test('hold: forged, tampered or unsupported holds are refused', () => {
   assert.ok(hold.verifyHold(body, { now: NOW, lastSeq: NOW - 1 }))
 })
 
+test('hold kinds: text stays v1 byte for byte; a media hold is v2, signed with its kind, within one unit', () => {
+  const now = { now: NOW }
+  const text = signed()
+  assert.equal(text.v, 1)
+  assert.equal('kind' in text, false)
+  assert.deepEqual(signed({ kind: 'text' }), text, 'the default kind is text, as v1')
+  assert.equal(hold.verifyHold(text, now).kind, 'text')
+
+  const photo = signed({ kind: 'media' })
+  assert.equal(photo.v, 2)
+  assert.equal(photo.kind, 'media')
+  assert.equal(hold.verifyHold(photo, now).kind, 'media')
+  assert.notEqual(photo.sig, text.sig, 'the kind is signed')
+  // The kind can't be changed or dropped without the writer's key.
+  assert.throws(() => hold.verifyHold({ ...photo, kind: 'text' }, now), /signature/)
+  assert.throws(() => hold.verifyHold({ ...photo, v: 1, kind: undefined }, now), /signature/)
+  assert.throws(() => hold.verifyHold({ ...text, v: 2, kind: 'media' }, now), /signature/)
+  assert.throws(() => hold.verifyHold({ ...photo, kind: 'video' }, now), /bad kind/)
+  assert.throws(() => hold.verifyHold({ ...text, kind: 'text' }, now), /bad kind/, 'v1 carries no kind')
+  assert.throws(() => hold.verifyHold({ ...text, v: 3 }, now), /unsupported version/)
+  assert.throws(() => signed({ kind: 'video' }), /bad kind/)
+  // A photo is one 1 MiB unit: a media hold can't declare more.
+  assert.throws(() => signed({ kind: 'media', budget: 2 * hold.BUDGET_UNIT }), /budget/)
+  assert.ok(hold.verifyHold(signed({ kind: 'media', budget: 0, tokens: [] }), now), 'a media release')
+})
+
 test('T-15: an old signed hold after a purge is refused, by its seq and by its ts', async (t) => {
   let now = NOW
   const bp = new FakeBlindPeer({ now: () => now })

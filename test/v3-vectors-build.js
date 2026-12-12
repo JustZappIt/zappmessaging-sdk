@@ -133,6 +133,10 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
     key: M.key,
     core: media.signMediaBinding(alice, dmConv, mediaId, crypto.keyPair(b4a.from(M.coreSeed, 'hex')))
   })
+  // Its v2 hold (kind media, one unit), listing Bob's token for the media core.
+  const mediaCoreKey = b4a.from(descriptor.core.key, 'hex')
+  const mediaHoldInput = { seq: INPUTS.hold.seq, ts: now, start: 0, budget: hold.BUDGET_UNIT, tokens: [tokenHash(ackToken(bob, aliceHex, mediaCoreKey))] }
+  const mediaHold = hold.signHold(crypto.keyPair(b4a.from(M.coreSeed, 'hex')), { ...mediaHoldInput, kind: 'media' })
 
   const wireSamples = {
     claims: [claim],
@@ -225,7 +229,11 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
     media: {
       conv: dmConv,
       context: hex(media.mediaContext(dmConv, mediaId)),
-      descriptor
+      descriptor,
+      hold: {
+        signedBytes: hex(hold.holdBytes({ coreKey: mediaCoreKey, ...mediaHoldInput, kind: 'media' })),
+        body: mediaHold
+      }
     },
     mailbox: {
       authRequest: auth,
