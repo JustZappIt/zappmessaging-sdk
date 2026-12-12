@@ -35,7 +35,7 @@ Every template marks what to fill with `CHANGE_ME` (or `OWNER`). After filling a
 
 Hetzner CX23 (€5.99/month excl. VAT); fallback CPX12 or OVH VPS-1. Install Node 22 or newer, Caddy (official apt repo), WireGuard (`apt install wireguard`).
 
-Firewall (Hetzner's and/or ufw): inbound TCP 22, 80, 443; UDP 51820 (WireGuard) and 49737-49742 (the relay's HyperDHT node). Nothing else.
+Firewall (Hetzner's and/or ufw): inbound TCP 22, 80, 443; UDP 51820 (WireGuard) and 49737-49742 (the relay's HyperDHT node). Nothing else. With ufw, also `ufw logging off`: its block log records the source address of every refused packet.
 
 **Done:** SSH works; `node --version` is v22+; `ip -4 addr` shows the public IPv4 you were given.
 
@@ -50,15 +50,15 @@ Create A records: `relay` and `push` → relay box IPv4; `blind` → Oracle VM I
 On the relay box: `umask 077; wg genkey | tee /etc/wireguard/relay.key | wg pubkey`. On the Pi: the same into `pi.key`. Exchange the two **public** keys only.
 
 - Relay box: `relay-box/wg0.relay.conf.example` → `/etc/wireguard/wg0.conf` (0600); check the interface name (`ip route get 1.1.1.1`); `echo net.ipv4.ip_forward=1 > /etc/sysctl.d/99-zapp-wg.conf; sysctl --system`; `systemctl enable --now wg-quick@wg0`.
-- Pi: `../push/deploy/wg0.pi.conf.example` → `/etc/wireguard/wg0.conf` (0600), with `Endpoint = <relay box IPv4>:51820`; `apt install openresolv` (wg-quick sets `DNS` with it); `systemctl enable --now wg-quick@wg0`.
+- Pi: `../push/deploy/wg0.pi.conf.example` → `/etc/wireguard/wg0.conf` (0600), with `Endpoint = <relay box IPv4>:51820`; `apt install openresolv iptables` (wg-quick sets `DNS` with openresolv; the conf's firewall lines use iptables); `systemctl enable --now wg-quick@wg0`.
 
-**Done:** `wg show` on both shows a handshake under 2 minutes old; on the Pi, `ping -c1 10.66.0.1` answers, `ip route get 9.9.9.9` says `dev wg0`, and `/etc/resolv.conf` names only `9.9.9.9` (DNS through the tunnel, P1 review).
+**Done:** `wg show` on both shows a handshake under 2 minutes old; on the Pi, `ping -c1 10.66.0.1` answers, `ip route get 9.9.9.9` says `dev wg0`, and `/etc/resolv.conf` names only `9.9.9.9` (DNS through the tunnel, P1 review); `iptables -S INPUT` on the Pi lists the three `wg0` rules before any other rule, and `iptables -S FORWARD` on the relay box lists the two `wg0` DROP rules last.
 
 ## 4. Blind peer and mailbox on the VM (first, before any client)
 
 The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web must ship #121's re-vendor). Nothing about the phones changes: FCM forwarding, its rate limit and the doorbell stay in the wrapper.
 
-1. **Snapshot.** Run the O1 snapshot again (`server/deploy/snapshot/collect.js`, then `verify.js` on your machine) and confirm `/opt/zapp-blind-push/blind-peer-server.js` is the G1 state.
+1. **Snapshot.** Run the O1 snapshot again (`server/deploy/snapshot/collect.js`, then `verify.js` on your machine) and confirm `/opt/zapp-blind-push/blind-peer-server.js` is the G1 state: `sha256sum` prints `a40787700f3492cda82eae5fda4749a55b29e964d18cdb6c768f97a8caf07001` (zapp-android's wrapper plus `live-wrapper-wakeup-off.patch`). If it differs, the live wrapper holds something the repository doesn't (the doorbell, say): stop and diff it before patching.
 2. **Stop and back up** (window starts): `systemctl stop zapp-blind-peer; tar -C /var/lib -czf /root/zapp-blind-peer-pre-o2.tgz zapp-blind-peer`.
 3. **Vendor the server code.** From a checkout of this repository at the deploy commit, copy `server/invite-mailbox.js media-retention.js blind-relay.js inert-wakeup.js` and the directories `server/mailbox/` and `server/blind-api/` (with `wire/`) into `/opt/zapp-blind-push/vendor/` (root:root, 0644 files, 0755 dirs). Then:
    ```sh
@@ -66,8 +66,8 @@ The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web m
    npm ls hypercore hypercore-storage hypercore-crypto rocksdb-native
    node -e "require('./vendor/blind-api'); require('./vendor/invite-mailbox')"
    ```
-   `npm ls` must show the versions `server/package.json` pins (hypercore 11.35.1, hypercore-storage 3.2.0, hypercore-crypto 3.7.0, rocksdb-native 3.17.2), resolved under blind-peer 3.12.2. If one is missing or differs, stop and report it; don't `npm install` on the live host unreviewed.
-4. **Patch the wrapper:** `patch -p1 --dry-run -d /opt/zapp-blind-push < vm/live-wrapper-o2.patch`, then without `--dry-run`; `node --check /opt/zapp-blind-push/blind-peer-server.js`.
+   `npm ls` must show, resolved under blind-peer 3.12.2, hypercore 11.34.1 (the live lockfile's; `server/package.json` pins 11.35.1, and the server's blind-API, mailbox and wakeup tests pass on both), hypercore-storage 3.2.0, hypercore-crypto 3.7.0 and rocksdb-native 3.17.2. If one is missing or differs, stop and report it; don't `npm install` on the live host unreviewed (the FCM gateway runs from the same `node_modules`).
+4. **Patch the wrapper:** `patch -p1 --fuzz=0 --dry-run -d /opt/zapp-blind-push < vm/live-wrapper-o2.patch`, then without `--dry-run`; `node --check /opt/zapp-blind-push/blind-peer-server.js`; `sha256sum` of it prints `6a0c973004593286143da94b8e7a892281a95d77368dbf174c08f3d9bf49b7e8`.
 5. **Environment:** `vm/blind-api.env.example` and `vm/mailbox.env.example` → `/etc/zapp-blind-push/blind-api.env` and `mailbox.env` (root:zapp-push, 0640). Fill `BLIND_API_HOST_CAPS` with the relay box's IPv4. Leave `BLIND_API_V2_SWEEP_FROM` unset. Check both parse:
    ```sh
    systemd-run --pipe --wait -p User=zapp-push \
@@ -76,7 +76,7 @@ The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web m
    ```
 6. **Unit drop-in:** `vm/zapp-blind-peer.o2.conf` → `/etc/systemd/system/zapp-blind-peer.service.d/o2.conf`; `systemctl daemon-reload; systemd-analyze verify zapp-blind-peer.service`.
 7. **Start:** `systemctl start zapp-blind-peer` (window ends).
-8. **Caddy:** add `vm/Caddyfile.vm.example`'s site block (with the `blind` host name) to `/etc/caddy/Caddyfile`; `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; systemctl reload caddy`.
+8. **Caddy:** add `vm/Caddyfile.vm.example`'s site block (with the `blind` host name) to `/etc/caddy/Caddyfile`, and its `log default { exclude http.log.error }` to the global options block; `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; systemctl reload caddy`.
 
 **Done:**
 - `journalctl -u zapp-blind-peer -n 50` shows `blind-peer ready: <the same key as before the window>` and `blind api: existing blocks dated to deploy for N core(s)`, and no error.
@@ -90,6 +90,7 @@ The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web m
   and the phones' existing route `https://<existing ntfy host>/zapp-invite/put` still answers `400`.
 - `curl -si -X OPTIONS -H 'Origin: https://app.justzappit.xyz' -H 'Access-Control-Request-Method: POST' https://blind.<domain>/v3/blind/hold` shows `access-control-allow-origin: https://app.justzappit.xyz`.
 - The phones still get pushes: `notification forwarded` lines keep appearing in the journal.
+- G1's checks still hold (plan (b), "Verify afterwards"): the stranger probe gets nothing, two phones exchange a DM with one offline, FCM arrives (store build), the ntfy doorbell rings (foss build), and `register-push-endpoint` answers.
 
 **Open (M8, deletion is logical only):** nothing in the server compacts RocksDB yet, so purged bytes can stay on disk until RocksDB compacts on its own. Confirm the VM's boot volume is encrypted at rest (Oracle encrypts block volumes by default; check the console).
 
@@ -131,7 +132,7 @@ Caddy with layer4: `caddy add-package github.com/mholt/caddy-l4; apt-mark hold c
 **Done:**
 - `journalctl -u zapp-dht-relay` shows `Relay is listening at host 127.0.0.1 ... 49443`, a `clients=` line each minute, and **no** `firewalled` warning after a minute.
 - `curl -si --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://relay.<domain>/ | head -1` prints `HTTP/1.1 101`.
-- With the web app open from two different networks, the relay's line shows `addresses=2`. `addresses=1` means the PROXY header isn't reaching Caddy and every client counts as one address: fix before launch.
+- With two clients of the relay on two different networks (the web app, or step 10's harness), the relay's line shows `addresses=2`. `addresses=1` means the PROXY header isn't reaching Caddy and every client counts as one address: fix before launch.
 
 ## 7. The push sender on the Pi
 

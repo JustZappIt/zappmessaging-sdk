@@ -19,9 +19,15 @@ PrivateKey = CHANGE_ME_RELAY_WG_PRIVATE_KEY
 PostUp = iptables -A FORWARD -i %i -s 10.66.0.2/32 -o eth0 -j ACCEPT
 PostUp = iptables -A FORWARD -i eth0 -o %i -d 10.66.0.2/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 PostUp = iptables -t nat -A POSTROUTING -s 10.66.0.2/32 -o eth0 -j MASQUERADE
+# Anything else into or out of the tunnel is dropped, whatever the FORWARD
+# policy is (Ubuntu's is ACCEPT without ufw).
+PostUp = iptables -A FORWARD -i %i -j DROP
+PostUp = iptables -A FORWARD -o %i -j DROP
 PostDown = iptables -D FORWARD -i %i -s 10.66.0.2/32 -o eth0 -j ACCEPT
 PostDown = iptables -D FORWARD -i eth0 -o %i -d 10.66.0.2/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 PostDown = iptables -t nat -D POSTROUTING -s 10.66.0.2/32 -o eth0 -j MASQUERADE
+PostDown = iptables -D FORWARD -i %i -j DROP
+PostDown = iptables -D FORWARD -o %i -j DROP
 
 [Peer]
 # The Orange Pi.

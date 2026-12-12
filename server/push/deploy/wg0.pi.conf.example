@@ -11,6 +11,16 @@ PrivateKey = OWNER-SUPPLIES-THE-PI-PRIVATE-KEY
 # sets it with resolvconf (install openresolv on the Pi). OWNER: any public
 # resolver; never one on the home LAN.
 DNS = 9.9.9.9
+# Firewall on wg0 (README, Install step 7): only the relay box's Caddy may
+# open connections, to 80 and 443; replies to the Pi's own traffic come back.
+# SSH and anything else on the Pi stay unreachable from the relay box.
+# Inserted in reverse, so the order is: replies, 80/443, drop.
+PostUp = iptables -I INPUT -i %i -j DROP
+PostUp = iptables -I INPUT -i %i -s 10.66.0.1/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
+PostUp = iptables -I INPUT -i %i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+PostDown = iptables -D INPUT -i %i -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+PostDown = iptables -D INPUT -i %i -s 10.66.0.1/32 -p tcp -m multiport --dports 80,443 -j ACCEPT
+PostDown = iptables -D INPUT -i %i -j DROP
 
 [Peer]
 # The relay box.
