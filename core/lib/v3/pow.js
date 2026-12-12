@@ -117,7 +117,7 @@ function checkSignal (signal) {
   if (signal != null && (typeof signal !== 'object' || typeof signal.aborted !== 'boolean')) throw new Error('pow: bad signal')
 }
 
-/** Rejects like fetch: an Error named 'AbortError', with the signal's reason as its cause. */
+/** Always an Error named 'AbortError' (fetch's default abort), with the signal's reason, if any, as its cause. */
 function throwIfAborted (signal) {
   if (!signal || !signal.aborted) return
   const err = new Error('pow: aborted', { cause: signal.reason })
