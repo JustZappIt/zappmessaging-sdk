@@ -220,11 +220,20 @@ class MediaUploads {
     await this.pause()
   }
 
-  /** The bytes of one of our own photos, read back and checked. */
+  /**
+   * The bytes of one of our own photos, read back and checked, over a
+   * session of its own: the one sending uses is closed once the photo is
+   * delivered or sent (and on pause), which would fail a read in flight, and
+   * a read must not leave a finished photo's core open.
+   */
   async read (rec) {
-    const core = await this._open(rec)
+    const core = await this._session(rec)
     if (!core) throw media.mediaError('MEDIA_GONE', 'media: no longer on this device')
-    return this.M.readVerified(core, rec)
+    try {
+      return await this.M.readVerified(core, rec)
+    } finally {
+      await this._dispose(core)
+    }
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
@@ -254,6 +263,13 @@ class MediaUploads {
   async _open (rec) {
     const open = this.cores.get(rec.core)
     if (open) return open
+    const core = await this._session(rec)
+    if (core) this.cores.set(rec.core, core)
+    return core
+  }
+
+  /** A new session on the photo's core, or null if it is no longer here whole. */
+  async _session (rec) {
     const state = this.m.states.get(rec.conv)
     if (!state || state.deleted || rec.dropped) return null
     const core = this.m.sync.store.get({ name: rec.name, encryption: { key: b4a.from(rec.descriptor.key, 'hex') } })
@@ -262,7 +278,6 @@ class MediaUploads {
       await this._dispose(core)
       return null
     }
-    this.cores.set(rec.core, core)
     return core
   }
 

@@ -137,10 +137,29 @@ test('padding: the media core shows only a size class; the receiver gets the exa
   const status = await statusOf(b, conv, refOf(msg))
   assert.deepEqual([status.size, status.done, status.total], [bytes.byteLength, 4, 4])
   assert.equal((await b.kv.get('v3/media-spent/' + conv))[a.hex].bytes, 4 * 64 * 1024, 'charged what was downloaded')
-  // a's own copy reads back stripped too (once a has closed it after delivery).
+  // a's own copy reads back stripped too.
   await untilState(a, conv, sent.ref, 'delivered')
-  await until(() => !a.messenger.media.out.cores.has(sent.ref), { what: 'closed' })
   assert.ok(b4a.equals((await a.messenger.media.fetch(conv, sent.ref)).bytes, bytes))
+})
+
+test('own photo: a read in flight survives the sending core being closed, and leaves no core open', async t => {
+  const { a, conv } = await setup(t)
+  const { bytes, meta } = JPEG(600 * 1000)
+  const sent = await a.messenger.media.send(conv, bytes, meta)
+  await untilState(a, conv, sent.ref, 'delivered')
+  const out = a.messenger.media.out
+  // The core sending used is closed after delivery, on pause and on prune:
+  // a read that started just before must still get the photo.
+  for (let ticks = 0; ticks < 12; ticks++) {
+    await out._open(a.messenger.media.records.get(sent.ref)) // open, as while sending
+    const read = a.messenger.media.fetch(conv, sent.ref)
+    for (let i = 0; i < ticks; i++) await null
+    const close = ticks % 2 ? out.pause() : out.closeOne(sent.ref)
+    assert.ok(b4a.equals((await read).bytes, bytes), 'read ' + ticks)
+    await close
+  }
+  assert.ok(b4a.equals((await a.messenger.media.fetch(conv, sent.ref)).bytes, bytes))
+  assert.equal(out.cores.has(sent.ref), false, 'a read keeps no core open')
 })
 
 test('tampered padding: bytes in the padding, or a signed size that moves where it starts, never reach the page', async t => {
