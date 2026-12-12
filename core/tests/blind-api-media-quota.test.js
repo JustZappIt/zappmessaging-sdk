@@ -60,7 +60,7 @@ test('photos filling their quota never refuse a text hold; each quota alerts onc
   // A full photo quota still renews the photos it holds.
   await bp.post('v3/blind/hold', await signed(bp, m1.w.core, { tokens: [token()], kind: 'media', seq: bp.clock.now() + 1 }))
 
-  // Releases free places; below half the alert re-arms and fires again.
+  // Releases free places; below nine tenths of half the alert re-arms and fires again.
   await bp.post('v3/blind/hold', await release(bp, m1.w, 'media', bp.clock.now() + 2))
   assert.equal(gauges().heldMedia, 1)
   await bp.post('v3/blind/hold', await release(bp, m2.w, 'media', bp.clock.now() + 2))

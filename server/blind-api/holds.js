@@ -20,7 +20,7 @@
  * first hold. Each kind has its own quota (maxHeldCores, maxHeldMediaCores)
  * and its own new-core buckets, so photos filling theirs never refuse or
  * delay a text hold. Each quota raises one aggregate alert at
- * heldAlertPercent, and again after it falls back below.
+ * heldAlertPercent, and again after it falls below nine tenths of that.
  */
 
 const { verifyHold, verifyAck, HOLD_MAX_AGE_MS } = require('./wire/hold')
@@ -111,13 +111,22 @@ class HoldService {
     this._checkAlert(old.kind || 'text')
   }
 
-  /** One aggregate line when a quota reaches the alert share; re-armed below it. */
+  /**
+   * One aggregate line when a quota reaches the alert share. It re-arms only
+   * once the count falls below nine tenths of that share, so a count that
+   * hovers at the share (every hold and purge crossing it) logs once, not
+   * once per hold.
+   */
   _checkAlert (kind) {
     const quota = this.quota(kind)
-    const over = quota > 0 && this.counts[kind] * 100 >= quota * this.config.heldAlertPercent
-    if (over === this.alerted[kind]) return
-    this.alerted[kind] = over
-    if (!over) return
+    const share = quota * this.config.heldAlertPercent
+    if (this.alerted[kind]) {
+      if (quota > 0 && this.counts[kind] * 1000 >= share * 9) return
+      this.alerted[kind] = false
+      return
+    }
+    if (!(quota > 0 && this.counts[kind] * 100 >= share)) return
+    this.alerted[kind] = true
     this.metrics.inc('alert.' + kind + 'Held')
     this.log('blind api alert: ' + kind + ' holds at ' + this.config.heldAlertPercent + '% of their quota (' + this.counts[kind] + ' of ' + quota + ')')
   }

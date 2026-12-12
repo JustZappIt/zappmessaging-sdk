@@ -42,7 +42,7 @@ const DEFAULTS = Object.freeze({
   // Raise it together with BLIND_PEER_MAX_STORAGE.
   maxHeldMediaCores: 4000,
   // One aggregate alert line, and an `alert.*` counter, when either quota
-  // reaches this share (and again after it falls back below).
+  // reaches this share (and again after it falls below nine tenths of it).
   heldAlertPercent: 50,
   maxStubs: 2000000,
   hostDailyBytes: 200 * MB,
