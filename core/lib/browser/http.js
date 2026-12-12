@@ -29,7 +29,8 @@
  * as v2-import, which W7 sends over Nym only, never directly.
  *
  * A non-2xx answer rejects with err.status set, which is how the core tells
- * a refusal (4xx: don't retry) from a failure (BlindPeerClient.refused).
+ * a refusal (4xx: don't retry) from a failure (BlindPeerClient.refused), and
+ * err.body its JSON (a PoW refusal's `powBits`).
  * W7 retries transport failures itself; every call here is safe to repeat.
  * `signal` (an AbortSignal) ends calls still queued: W7 holds a call that
  * waits for the private route indefinitely, and the messenger's close must
@@ -54,10 +55,11 @@ const LINK_ROUTE_CLASSES = Object.freeze({
 const CLASSES = Object.freeze(['hold', 'ack', 'mailbox-deposit', 'mailbox-read', 'mailbox-link-read', 'push-register', 'push-ping', 'history-listing', 'v2-import'])
 
 class HttpError extends Error {
-  constructor (status, message) {
+  constructor (status, message, body = null) {
     super(message)
     this.name = 'HttpError'
     this.status = status
+    this.body = body // the answer's JSON, if any: a PoW refusal's `powBits` (v3/pow-bits.js)
   }
 }
 
@@ -88,11 +90,12 @@ function jsonCall (request, { signal } = {}) {
     if (!res || !Number.isInteger(res.status)) throw new Error('http seam: no response')
     if (res.status < 200 || res.status >= 300) {
       let message = 'HTTP ' + res.status
+      let parsed = null
       try {
-        const parsed = parseBody(res.body)
+        parsed = parseBody(res.body)
         if (parsed && typeof parsed.error === 'string') message += ': ' + parsed.error.slice(0, 200)
       } catch (_) {}
-      throw new HttpError(res.status, message)
+      throw new HttpError(res.status, message, parsed && typeof parsed === 'object' ? parsed : null)
     }
     try {
       return parseBody(res.body)

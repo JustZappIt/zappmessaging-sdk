@@ -39,10 +39,11 @@ function noop () {}
  * @param {() => Object} o.links a new link source per link (relay-links.js contract)
  * @param {(route: string, body: Object) => Promise<Object>} o.post from http.js corePost
  * @param {Function} [o.stamp] proof of work for a hold (M8)
+ * @param {number} [o.powBits] the bits `stamp` uses by itself (BlindPeerClient)
  * @param {Object} [o.timers]
  * @param {number} [o.openTimeoutMs]
  */
-function relayBlindPeer ({ publicKey, links, post, stamp = null, timers, openTimeoutMs = OPEN_TIMEOUT_MS }) {
+function relayBlindPeer ({ publicKey, links, post, stamp = null, powBits, timers, openTimeoutMs = OPEN_TIMEOUT_MS }) {
   if (!b4a.isBuffer(publicKey) || publicKey.byteLength !== 32) throw new Error('blind peer: public key required')
   if (typeof links !== 'function' || typeof post !== 'function') throw new TypeError('blind peer: links() and post() are required')
   const t = timers || { setTimeout, clearTimeout }
@@ -110,7 +111,7 @@ function relayBlindPeer ({ publicKey, links, post, stamp = null, timers, openTim
     })
   }
 
-  return { publicKey, post, connect, stamp }
+  return { publicKey, post, connect, stamp, powBits }
 }
 
 /** One add-core request; a refusal rejects with `err.refused` set. */

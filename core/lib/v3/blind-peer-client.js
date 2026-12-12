@@ -13,9 +13,11 @@
  *     connect ({ keyPair }) → Promise<link>
  *                                   // a replication link to the blind peer under keyPair:
  *                                   // { stream, addCore (coreKey) → Promise, close () → Promise }
- *     stamp? ({ core, budget, ts }) → Promise<any>
+ *     stamp? ({ core, budget, ts }, { bits }?) → Promise<any>
  *                                   // proof of work for a hold, scaled with the budget and bound
- *                                   // to the period of the hold's ts (plan g, M8, SR H5: pow.js stampHold)
+ *                                   // to the period of the hold's ts (plan g, M8, SR H5: pow.js stampHold).
+ *                                   // `bits` only once the blind peer asked for more than its own
+ *     powBits?                      // the bits stamp() uses by itself: pow.js DEFAULT_BITS
  *   }
  *
  * - `stream` is a NoiseSecretStream whose remote key is `publicKey`; cores
@@ -24,6 +26,10 @@
  *   blocks over the link. It accepts one for a v3 core only after a valid
  *   hold (plan b2 point 9).
  *
+ * A hold refused for too few bits (403 with the blind peer's `powBits`) is
+ * stamped once more at those bits and sent again, and later holds start
+ * there (pow-bits.js, SR H5).
+ *
  * Every link is opened with a key pair the caller passes, which is always a
  * fresh one for one conversation (delivery.js, catch-up.js): the blind peer
  * can't group conversations by the key that pulls or pushes them (re-audit N7).
@@ -31,22 +37,25 @@
 
 const b4a = require('b4a')
 const { PATHS } = require('./hold')
+const { DEFAULT_BITS } = require('./pow')
+const { PowBits } = require('./pow-bits')
 
 class BlindPeerClient {
-  constructor ({ publicKey, post, connect, stamp = null }) {
+  constructor ({ publicKey, post, connect, stamp = null, powBits = DEFAULT_BITS }) {
     if (!b4a.isBuffer(publicKey) || publicKey.byteLength !== 32) throw new Error('blind peer: public key required')
     if (typeof post !== 'function' || typeof connect !== 'function') throw new Error('blind peer: post and connect required')
     this.publicKey = publicKey
     this._post = post
     this._connect = connect
     this._stamp = stamp
+    this._bits = new PowBits(powBits)
     this._uploads = new WeakMap() // core -> Set of block indexes uploaded to the blind peer
   }
 
   async hold (body) {
-    const request = { ...body }
-    if (this._stamp) request.pow = await this._stamp({ core: body.core, budget: body.budget, ts: body.ts })
-    return this._post(PATHS.HOLD, request)
+    if (!this._stamp) return this._post(PATHS.HOLD, { ...body })
+    const hold = { core: body.core, budget: body.budget, ts: body.ts }
+    return this._bits.send(async (opts) => this._post(PATHS.HOLD, { ...body, pow: await this._stamp(hold, opts) }))
   }
 
   async ack (body) {

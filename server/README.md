@@ -52,7 +52,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `INVITE_MAILBOX_DAILY_DEPOSITS` | `50` | Deposits one source may make to one mailbox per day |
 | `INVITE_MAILBOX_V1_DISK_BUDGET` | `250mb` | The phones' v1 share of the store, in 4 KiB blocks per file; v1 mail is evicted only within it (with the next, replaces the old 10,000-entry ceiling and the single `INVITE_MAILBOX_DISK_BUDGET`; a deploy that still sets only that one gets it split a quarter and three quarters, and setting it beside either of these fails at startup) |
 | `INVITE_MAILBOX_V3_DISK_BUDGET` | `750mb` | The web's v3 share, the same way: a v1 flood can't evict web invites, nor a v3 flood phones' |
-| `INVITE_MAILBOX_POW_BITS` | `19` | Proof-of-work zero bits per 32 KiB of a v3 deposit; the web client stamps at 19, so raise both together |
+| `INVITE_MAILBOX_POW_BITS` | `19` | Proof-of-work zero bits per 32 KiB of a v3 deposit. The web client stamps at 19 and follows a raise up to 23 from the refusal (see "Raising the proof-of-work bits") |
 | `INVITE_MAILBOX_CORS_ORIGINS` | `https://app.justzappit.xyz` | Browser origins allowed on the v3 routes |
 | `INVITE_MAILBOX_SOURCE_HEADER` | `x-forwarded-for` | Header carrying the client address from the TLS terminator (last value used); empty = the socket address. Hashed in memory only, to rank depositors for eviction |
 | `INVITE_MAILBOX_SWEEP_INTERVAL_MS` | 1 day | Retention sweep period (also runs at start) |
@@ -62,7 +62,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_API_HTTP_HOST` | `127.0.0.1` | Keep on loopback; terminate TLS in front |
 | `BLIND_API_CORS_ORIGINS` | `https://app.justzappit.xyz` | Comma-separated browser origins allowed to call the API |
 | `BLIND_API_DIR` | `$BLIND_PEER_STORAGE/blind-api` | The API's own RocksDB (holds, stubs, arrival times, tombstones) |
-| `BLIND_API_POW_BITS` | `18` | Proof-of-work zero bits per MiB of declared budget. A stamp is good for one 30-day period (see "Hold stamps are bound to a period") |
+| `BLIND_API_POW_BITS` | `18` | Proof-of-work zero bits per MiB of declared budget. A stamp is good for one 30-day period (see "Hold stamps are bound to a period"). The web client stamps at 18 and follows a raise up to 22 (see "Raising the proof-of-work bits") |
 | `BLIND_API_V2_SWEEP_FROM` | off | ISO date or epoch ms when v2 per-block aging starts; set to the later of W17 + 30 days and deploy + 30 days |
 | `BLIND_API_HOST_DAILY_BYTES` | `200mb` | Bytes one remote address may upload in 24 hours |
 | `BLIND_API_HOST_CAPS` | none | Per-address overrides, `ip=size,…`, for addresses that front many users: the web app's dht-relay. Never Nym exits: web replication arrives through the dht-relay, so an exit here only lifts the cap for UDP tunnelled through a Nym IP-router exit. Such an address carries web traffic only: it may register held cores (bounded by their holds' budgets and proof of work, and not charged to its cap) and no v2 core at all, since the web never registers one. Don't list an address phones connect through |
@@ -198,6 +198,27 @@ Deploy this server before the clients that send period-bound stamps, and
 both before launch: a server from before answers their holds 403
 `pow: missing`, and a client from before (stamps `v: 1`) gets the same from
 this server. Nothing new to configure.
+
+### Raising the proof-of-work bits
+
+Both APIs accept any stamp at or above their bits, and refuse one below
+them 403 with the bits they need, `{ "error": "pow: too weak", "powBits": N }`
+(also on every other proof-of-work refusal: `pow: missing`, `pow: invalid`,
+`pow: wrong period`, `pow: wrong unit count`). A web client that has this
+(SDK `core/lib/v3/pow-bits.js`) stamps that hold or deposit once more at
+`N` and sends it again, and stamps everything after for that server at `N`
+until the page reloads. It follows at most 4 bits above its own (holds 22,
+deposits 23: 16 times the work), so a server asking more than that gets
+no re-stamp, and a second refusal is final as before. It never stamps
+below its own bits.
+
+So `BLIND_API_POW_BITS` and `INVITE_MAILBOX_POW_BITS` can be raised by
+up to 4 with a restart and no client release, once the web build that
+carries this SDK change is the one users run. Each raise costs a client
+one refused request and one extra stamp per server per session. Before
+that build, a raise refuses every web hold or deposit. Lowering needs
+nothing: clients keep stamping at their own bits, which a lower server
+accepts. Watch `holdRefused.too-weak` and `v3.pow` after a raise.
 
 ## What the server can and cannot see
 
