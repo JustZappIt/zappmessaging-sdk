@@ -351,6 +351,124 @@ test('a photo still uploading in a new stamp period renews its media hold, fresh
   assert.equal(posted.length, 2)
 })
 
+/**
+ * A photo uploader over mocks, its clock injected (`clock.now`): `fail(body)`
+ * returns the error a hold gets, or null; the blind peer holds `blocks.held`.
+ */
+function photoUploader (clock, fail) {
+  const { MediaUploads } = require('../lib/v3/media-out')
+  const posted = []
+  const blocks = { held: 0 }
+  const client = {
+    hold: async (body) => { posted.push(body); const err = fail(body); if (err) throw err },
+    heldLength: () => blocks.held
+  }
+  const m = { now: () => clock.now, closed: false, blind: client, identity: alice, sessions: new Map(), states: new Map([['c', { isMember: () => true }]]), _sessionOf: () => {}, emit: () => {}, send: async () => ({ id: 'm1', coreKey: 'k', seq: 1 }) }
+  const M = { m, allowed: () => true, retentionMs: 30 * 24 * 60 * 60 * 1000, tickMs: 5000, checkMs: 30000, records: { put: async () => {} }, changed: () => {}, settle: async () => {} }
+  const uploads = new MediaUploads(M)
+  uploads._upload = async () => {} // blocks arrive over a link already open: `blocks.held`
+  uploads.cores.set(hex(coreKey), { keyPair: writer, byteLength: 100, key: coreKey, peers: [], close: async () => {} })
+  return { uploads, posted, blocks }
+}
+
+const carol = crypto.keyPair(b4a.alloc(32, 4))
+const tokenOf = (r) => hex(tokenHash(ackToken(alice, r, coreKey)))
+const status = (code) => Object.assign(new Error('hold ' + code), { status: code })
+
+test('a photo whose re-hold adding late recipients fails is not sent: retried with backoff, sent once they are held', async () => {
+  const clock = { now: (hold.holdPeriod(Date.now()) + 0.5) * hold.HOLD_PERIOD_MS }
+  let error = status(503)
+  const { uploads, posted, blocks } = photoUploader(clock, () => error)
+  const b = hex(bob.publicKey)
+  const c = hex(carol.publicKey)
+  blocks.held = 2
+  // Held for b and uploaded; the descriptor is out and its 30 s check is due: c never fetched it.
+  const rec = { core: hex(coreKey), conv: 'c', state: 'sending', message: { id: 'm1', coreKey: 'k', seq: 1 }, recipients: [b, c], known: {}, pending: [b], blocks: 2, registered: true, period: hold.holdPeriod(clock.now), dirty: false, lastSeq: clock.now - 1, held: 2, checkAt: clock.now, failures: 0, retryAt: 0, createdAt: clock.now - 30000 }
+
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 1)
+  assert.deepEqual([...posted[0].tokens].sort(), [tokenOf(b), tokenOf(c)].sort(), 'the re-hold lists c')
+  assert.equal(rec.state, 'sending', 'not sent while c is not held')
+  assert.ok(uploads._active(rec), 'still evaluated, so retried')
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 1, 'backing off')
+
+  error = status(429) // busy, not a refusal
+  clock.now = rec.retryAt
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 2)
+  assert.equal(rec.state, 'sending')
+
+  error = null
+  clock.now = rec.retryAt
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 3)
+  assert.deepEqual([...posted[2].tokens].sort(), [tokenOf(b), tokenOf(c)].sort())
+  assert.equal(rec.state, 'sent')
+})
+
+test('a photo whose re-hold keeps failing ends failed, honestly: unreachable after the failure cap, refused at once; retry() holds it', async () => {
+  const clock = { now: (hold.holdPeriod(Date.now()) + 0.5) * hold.HOLD_PERIOD_MS }
+  let error = status(503)
+  const { uploads, posted, blocks } = photoUploader(clock, () => error)
+  const b = hex(bob.publicKey)
+  const c = hex(carol.publicKey)
+  blocks.held = 2
+  const late = () => ({ core: hex(coreKey), conv: 'c', state: 'sending', message: { id: 'm1', coreKey: 'k', seq: 1 }, recipients: [b, c], known: {}, pending: [b], blocks: 2, registered: true, period: hold.holdPeriod(clock.now), dirty: false, lastSeq: clock.now - 1, held: 2, checkAt: clock.now, failures: 0, retryAt: 0, createdAt: clock.now - 30000 })
+
+  const rec = late()
+  for (let i = 1; i < 6; i++) {
+    await uploads._evaluate(rec)
+    assert.deepEqual([posted.length, rec.state], [i, 'sending'])
+    clock.now = rec.retryAt
+  }
+  await uploads._evaluate(rec)
+  assert.deepEqual([posted.length, rec.state, rec.reason], [6, 'failed', 'unreachable'])
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 6, 'gave up')
+
+  error = null
+  uploads.retry(rec)
+  await uploads._busy.get(rec.core)
+  assert.equal(posted.length, 7)
+  assert.deepEqual([...posted[6].tokens].sort(), [tokenOf(b), tokenOf(c)].sort())
+  assert.equal(rec.state, 'sent')
+
+  error = status(403)
+  const refused = late()
+  uploads.cores.set(hex(coreKey), { keyPair: writer, byteLength: 100, key: coreKey, peers: [], close: async () => {} }) // 'sent' closed it
+  await uploads._evaluate(refused)
+  assert.deepEqual([refused.state, refused.reason], ['failed', 'refused'])
+})
+
+test('a photo whose renewal fails at a period edge while its blocks arrive is not sent on the old period', async () => {
+  const edge = (hold.holdPeriod(Date.now()) + 1) * hold.HOLD_PERIOD_MS
+  const clock = { now: edge - 60 * 1000 }
+  let error = null
+  const { uploads, posted, blocks } = photoUploader(clock, () => error)
+  const b = hex(bob.publicKey)
+  const rec = { core: hex(coreKey), conv: 'c', state: 'uploading', message: null, recipients: [b], known: {}, pending: [b], blocks: 2, registered: false, dirty: true, lastSeq: 0, held: 0, checkAt: 0, failures: 0, retryAt: 0, createdAt: clock.now }
+  await uploads._evaluate(rec)
+  assert.deepEqual([posted.length, rec.period, rec.state], [1, hold.holdPeriod(edge) - 1, 'uploading'])
+
+  // Past the edge the renewal fails, while the open link brings the rest.
+  clock.now = edge + 1000
+  error = status(503)
+  blocks.held = 2
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 2)
+  assert.ok(rec.message, 'the blind peer has it all: the descriptor goes out')
+  assert.equal(rec.period, hold.holdPeriod(edge) - 1)
+  assert.equal(rec.state, 'sending', 'not sent on the old period')
+
+  error = null
+  clock.now = rec.retryAt
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 3)
+  assert.equal(hold.holdPeriod(posted[2].ts), hold.holdPeriod(edge))
+  assert.deepEqual([rec.period, rec.state], [hold.holdPeriod(edge), 'sent'])
+})
+
 test('ack queue: acks that fell due while the tab was closed are spread again, not sent together on reopen', async () => {
   const timers = fakeTimers()
   const sent = []
