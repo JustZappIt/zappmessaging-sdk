@@ -218,7 +218,16 @@ carries this SDK change is the one users run. Each raise costs a client
 one refused request and one extra stamp per server per session. Before
 that build, a raise refuses every web hold or deposit. Lowering needs
 nothing: clients keep stamping at their own bits, which a lower server
-accepts. Watch `holdRefused.too-weak` and `v3.pow` after a raise.
+accepts; a page that followed a raise keeps it until it reloads. Watch
+`holdRefused.too-weak` and `v3.pow` after a raise.
+
+Size a hold raise by the largest budget, not 1 MiB. The re-stamp keeps
+the hold's signed `ts`, which must arrive within 10 minutes, so the first
+stamp and the re-stamp together must fit in them. At 1.1-2.5 s per MiB in
+browsers at 18 bits (W8), +4 (16 times the work) leaves holds above about
+14 MiB refused `hold: stale` on slow devices, after up to 10 minutes of
+work each try; +2 fits the 50 MiB cap on most. Watch `holdRefused.stale`
+too.
 
 ## What the server can and cannot see
 
