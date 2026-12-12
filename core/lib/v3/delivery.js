@@ -12,6 +12,7 @@
  *   checks     the 30 s checks still to run, each for the length appended then
  *              and the members already pinged for that message
  *   sent, delivered  the sending states, as lengths
+ *   period     the stamp period of the last hold the blind peer accepted
  *
  * The rules:
  * - On every append, a recipient absent from the whole view (no fresh claim of
@@ -43,6 +44,9 @@
  *   A ping inside the cooldown is dropped, not queued, and doesn't count
  *   toward a message's 50: the first message after the cooldown pings again.
  *   In memory only: a reopened tab may ping once more.
+ * - A hold's proof of work is bound to its period (pow.js) and the blind
+ *   peer lets a hold lapse once its stamp is two periods old, so a hold still
+ *   registered is sent again, freshly stamped, in each new period.
  * - A pending recipient leaves the hold once its own claim shows it holds what
  *   it needs, or when it is removed; a hold with no tokens left releases the
  *   core and the blind peer purges it. Acks (catch-up.js) clear it from the
@@ -58,7 +62,7 @@ const b4a = require('b4a')
 const hcrypto = require('hypercore-crypto')
 const sodium = require('sodium-universal')
 const { ackToken, tokenHash } = require('./ack-tokens')
-const { signHold, budgetFor, MAX_TOKENS } = require('./hold')
+const { signHold, budgetFor, holdPeriod, MAX_TOKENS } = require('./hold')
 const { BlindPeerClient } = require('./blind-peer-client')
 
 const RECORD_PREFIX = 'v3/delivery/'
@@ -376,6 +380,9 @@ class Delivery {
     // The core grew past the budget the last hold declared: the blind peer
     // refuses blocks beyond it, so declare a larger one.
     if (rec.registered && entry && budgetFor(entry.core.byteLength) > (rec.budget || 0)) rec.dirty = true
+    // A new period: renew the hold with a fresh stamp before the blind peer
+    // lets it lapse. Not once refusals made us give up on it.
+    if (rec.registered && rec.period !== holdPeriod(this.now()) && (rec.failures || 0) < MAX_HOLD_FAILURES) rec.dirty = true
     if (rec.dirty && this.client) await this._syncHold(rec, state, entry)
     // Only while the blind peer lacks blocks: an idle link closes after
     // linkLingerMs, and reopening it on every tick churned fresh links.
@@ -447,7 +454,8 @@ class Delivery {
     const seq = Math.max(this.now(), rec.lastSeq + 1)
     const tokens = listed.map(r => tokenHash(ackToken(this.m.identity, r, b4a.from(rec.core, 'hex'))))
     const budget = budgetFor(entry.core.byteLength)
-    const body = signHold(entry.core.keyPair, { seq, ts: this.now(), start, budget, tokens })
+    const ts = this.now()
+    const body = signHold(entry.core.keyPair, { seq, ts, start, budget, tokens })
     rec.holding = seq
     try {
       await this.client.hold(body)
@@ -469,6 +477,7 @@ class Delivery {
     rec.lastSeq = seq
     rec.start = start
     rec.budget = budget
+    rec.period = holdPeriod(ts)
     rec.failures = 0
     rec.retryAt = 0
     rec.dirty = false

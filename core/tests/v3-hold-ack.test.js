@@ -275,6 +275,41 @@ test('a held core that grows past its declared budget gets a new hold with a lar
   assert.equal(posted[1].budget, 2 * hold.BUDGET_UNIT)
 })
 
+test('a photo still uploading in a new stamp period renews its media hold, freshly stamped, once', async () => {
+  const { MediaUploads } = require('../lib/v3/media-out')
+  // A period edge relative to now; the uploader's clock is injected.
+  const edge = (hold.holdPeriod(Date.now()) + 1) * hold.HOLD_PERIOD_MS
+  let now = edge - 60 * 1000
+  const posted = []
+  const stamped = []
+  const client = new BlindPeerClient({
+    publicKey: b4a.alloc(32, 7),
+    post: async (path, body) => { posted.push(body); return { ok: true } },
+    connect: async () => { throw new Error('not here') },
+    stamp: async (req) => { stamped.push(req); return { v: 2 } }
+  })
+  const b = hex(bob.publicKey)
+  const m = { now: () => now, closed: false, blind: client, identity: alice, sessions: new Map(), states: new Map([['c', { isMember: () => true }]]), _sessionOf: () => {}, emit: () => {} }
+  const M = { m, allowed: () => true, retentionMs: 30 * 24 * 60 * 60 * 1000, tickMs: 5000, checkMs: 30000, records: { put: async () => {} }, changed: () => {} }
+  const uploads = new MediaUploads(M)
+  uploads._upload = async () => {}
+  uploads.cores.set(hex(coreKey), { keyPair: writer, byteLength: 100, key: coreKey, peers: [] })
+  const rec = { core: hex(coreKey), conv: 'c', state: 'uploading', message: null, recipients: [b], known: {}, pending: [b], blocks: 2, registered: false, dirty: true, lastSeq: 0, held: 0, checkAt: 0, failures: 0, retryAt: 0, createdAt: now }
+
+  await uploads._evaluate(rec)
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 1, 'once in a period')
+  assert.deepEqual([posted[0].kind, rec.period], ['media', hold.holdPeriod(edge) - 1])
+  now = edge + 1000
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 2, 'renewed in the new period')
+  assert.equal(hold.holdPeriod(stamped[1].ts), hold.holdPeriod(edge), 'stamped for the hold\'s own ts')
+  assert.equal(stamped[1].ts, posted[1].ts)
+  assert.equal(rec.period, hold.holdPeriod(edge))
+  await uploads._evaluate(rec)
+  assert.equal(posted.length, 2)
+})
+
 test('ack queue: acks that fell due while the tab was closed are spread again, not sent together on reopen', async () => {
   const timers = fakeTimers()
   const sent = []

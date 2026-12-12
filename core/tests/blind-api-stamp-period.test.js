@@ -15,6 +15,9 @@ const assert = require('node:assert/strict')
 const crypto = require('hypercore-crypto')
 const hold = require('../lib/v3/hold')
 const { stampHold } = require('../lib/v3/pow')
+const { BlindPeerClient } = require('../lib/v3/blind-peer-client')
+const { Delivery } = require('../lib/v3/delivery')
+const { MemoryKV } = require('../lib/v3/memory-kv')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { DAY, writerCore, signed, upload, arrived, atPeriodEdge } = require('./helpers/blind-api-fixtures')
 
@@ -171,4 +174,39 @@ test('a period edge with clock skew: the hold\'s own ts names its period, within
   await bp.api.sweep()
   assert.equal(await bp.api.state.get('h', slowW.key), null, 'lapsed: its stamp is two periods old')
   assert.ok(await bp.api.state.get('h', fast.key), 'the p stamp is still good')
+})
+
+test('the writer renews a registered hold in each new period, with a fresh stamp the server accepts', async t => {
+  const bp = await startRealBlindPeer(t)
+  const p = atPeriodEdge(bp, -MIN)
+  const w = await writerCore(t, 1)
+  const self = crypto.keyPair()
+  const recipient = crypto.keyPair().publicKey.toString('hex')
+  const entry = { key: w.key, core: w.core }
+  const state = { id: 'c', members: new Map([[self.publicKey.toString('hex'), { current: { key: w.key } }]]) }
+  const messenger = {
+    self: self.publicKey.toString('hex'),
+    identity: self,
+    emit: () => {},
+    states: new Map([['c', state]]),
+    views: new Map(),
+    sessions: new Map(),
+    sync: { entry: () => entry }
+  }
+  const delivery = new Delivery({ messenger, client: new BlindPeerClient(bp.transport()), kv: new MemoryKV(), now: () => bp.clock.now(), timers: { setTimeout, clearTimeout, setInterval, clearInterval } })
+  delivery._upload = async () => {}
+  const rec = { conv: 'c', core: w.key, length: 1, need: { [recipient]: 1 }, known: {}, sticky: [], pending: [recipient], registered: false, start: 0, lastSeq: 0, sent: 0, delivered: 0, checks: [], failures: 0, dirty: true }
+  const holds = () => bp.requests.filter(r => r.route === PATH)
+
+  await delivery._evaluate(rec)
+  await delivery._evaluate(rec)
+  assert.equal(holds().length, 1, 'once in a period')
+  assert.equal(rec.period, p - 1)
+  bp.clock.offset += 2 * MIN
+  await delivery._evaluate(rec)
+  assert.equal(holds().length, 2, 'renewed in the new period')
+  assert.deepEqual([holds()[1].status, holds()[1].request.pow.period, rec.period], [200, p, p])
+  assert.equal((await bp.api.state.get('h', w.key)).period, p)
+  await delivery._evaluate(rec)
+  assert.equal(holds().length, 2)
 })

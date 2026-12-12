@@ -37,7 +37,7 @@
 const b4a = require('b4a')
 const hcrypto = require('hypercore-crypto')
 const sodium = require('sodium-universal')
-const { signHold, budgetFor, MAX_TOKENS } = require('./hold')
+const { signHold, budgetFor, holdPeriod, MAX_TOKENS } = require('./hold')
 const { ackToken, tokenHash } = require('./ack-tokens')
 const { BlindPeerClient } = require('./blind-peer-client')
 const media = require('./media')
@@ -323,6 +323,9 @@ class MediaUploads {
       }
     }
 
+    // A hold's stamp is bound to its period (pow.js): one still uploading or
+    // waiting on recipients in a new period is renewed before it can lapse.
+    if (rec.registered && rec.period !== holdPeriod(this.m.now())) rec.dirty = true
     if (this.client && rec.dirty && rec.state !== 'failed') await this._syncHold(rec, core)
     if (rec.dropped) return
     rec.held = this.client && rec.registered ? Math.min(this.client.heldLength(core), rec.blocks) : 0
@@ -384,7 +387,8 @@ class MediaUploads {
     // A hold lists at most MAX_TOKENS: the absent come first (send()).
     const tokens = rec.pending.slice(0, MAX_TOKENS).map(r => tokenHash(ackToken(this.m.identity, r, coreKey)))
     const budget = rec.pending.length ? budgetFor(core.byteLength) : 0
-    const body = signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget, tokens, kind: 'media' })
+    const ts = this.m.now()
+    const body = signHold(core.keyPair, { seq, ts, start: 0, budget, tokens, kind: 'media' })
     rec.holding = seq
     try {
       await this.client.hold(body)
@@ -402,6 +406,7 @@ class MediaUploads {
     }
     rec.holding = 0
     rec.lastSeq = seq
+    rec.period = holdPeriod(ts)
     rec.failures = 0
     rec.retryAt = 0
     rec.dirty = false
