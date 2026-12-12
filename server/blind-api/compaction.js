@@ -88,7 +88,10 @@ class Compaction {
     const deletes = this.deletes()
     if (this.seen !== null && deletes === this.seen) return false
     const last = await this.state.getMeta(META)
-    if (typeof last === 'number' && this.now() - last < this.intervalMs) return false
+    const now = this.now()
+    // A stamp in the future (the clock was wrong when it was written) must
+    // not hold every later run off until the clock catches up with it.
+    if (typeof last === 'number' && last <= now && now - last < this.intervalMs) return false
     return this.run(deletes)
   }
 

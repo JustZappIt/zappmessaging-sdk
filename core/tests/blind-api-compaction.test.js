@@ -230,6 +230,15 @@ test('compaction: a restart inside the interval waits for it; one after it compa
   assert.equal(db.calls.length, 2)
 })
 
+test('compaction: a last run stamped in the future (a clock that was ahead) does not hold runs off', async () => {
+  const db = fakeDb()
+  const clock = { at: 100 * DAY }
+  const state = fakeState({ compactedAt: clock.at + 365 * DAY })
+  const { c } = compaction({ targets: [db], state, clock })
+  assert.equal(await c.afterSweep(), true)
+  assert.equal(state.meta.compactedAt, clock.at, 'restamped on the clock as it is now')
+})
+
 test('compaction: deletes written during a run are compacted by the next one', async () => {
   const db = fakeDb({ onCompact: () => { db.stats.deletes++ } })
   const { c, clock } = compaction({ targets: [db] })
