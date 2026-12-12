@@ -33,7 +33,17 @@ const DEFAULTS = Object.freeze({
 
   // Abuse (g).
   powBits: 18,
+  // Text holds at once. Photos (v2 holds of kind 'media') have their own
+  // quota below, so they can never fill this one.
   maxHeldCores: 250000,
+  // Photo holds at once. A media hold declares at most one 1 MiB unit, so
+  // this bounds held photo bytes at about 4.2 GB, under half the default
+  // 10 GB mirror ceiling: photos alone can't push the mirror into eviction.
+  // Raise it together with BLIND_PEER_MAX_STORAGE.
+  maxHeldMediaCores: 4000,
+  // One aggregate alert line, and an `alert.*` counter, when either quota
+  // reaches this share (and again after it falls back below).
+  heldAlertPercent: 50,
   maxStubs: 2000000,
   hostDailyBytes: 200 * MB,
   // What a new v2 record costs its host against that cap (3,125 a day at the
@@ -52,7 +62,8 @@ const DEFAULTS = Object.freeze({
   // Holds for core keys the API has no record or stub of, charged after the
   // writer's signature and proof of work. Releases of such cores (no proof
   // of work) have their own bucket at this rate. Renewals and acks of cores
-  // already held never touch either.
+  // already held never touch either. Text and media each have their own
+  // pair of buckets at this rate, so a burst of photos never delays text.
   newCoresPerMinute: 1200,
   holdsPerCorePerMinute: 20,
   acksPerTokenPerMinute: 10,
@@ -126,6 +137,8 @@ function fromEnv (env = process.env) {
     hostDailyBytes: bytes(env.BLIND_API_HOST_DAILY_BYTES, DEFAULTS.hostDailyBytes),
     hostCaps: hostCaps(env.BLIND_API_HOST_CAPS),
     maxHeldCores: integer(env.BLIND_API_MAX_HELD_CORES, DEFAULTS.maxHeldCores),
+    maxHeldMediaCores: integer(env.BLIND_API_MAX_HELD_MEDIA_CORES, DEFAULTS.maxHeldMediaCores),
+    heldAlertPercent: integer(env.BLIND_API_HELD_ALERT_PERCENT, DEFAULTS.heldAlertPercent),
     maxRequestsPerMinute: integer(env.BLIND_API_MAX_RPM, DEFAULTS.maxRequestsPerMinute),
     newCoresPerMinute: integer(env.BLIND_API_NEW_CORES_RPM, DEFAULTS.newCoresPerMinute),
     historyPerIdentityPerMinute: integer(env.BLIND_API_HISTORY_RPM, DEFAULTS.historyPerIdentityPerMinute),
@@ -141,6 +154,9 @@ function resolve (opts = {}) {
   if (!Array.isArray(out.corsOrigins)) throw new Error('blind api: corsOrigins must be a list')
   if (out.powBits > 32) throw new Error('blind api: powBits above 32')
   if (!(out.capMs > 0)) throw new Error('blind api: capMs must be positive')
+  if (!Number.isSafeInteger(out.heldAlertPercent) || out.heldAlertPercent < 1 || out.heldAlertPercent > 100) {
+    throw new Error('blind api: heldAlertPercent must be 1 to 100')
+  }
   for (const key of ['newCoresPerMinute', 'historyPerIdentityPerMinute', 'historyMaxCores', 'historyPageSize', 'historyScanLimit', 'historyMaxNonces']) {
     if (!Number.isSafeInteger(out[key]) || out[key] < 1) throw new Error('blind api: ' + key + ' must be a positive integer')
   }

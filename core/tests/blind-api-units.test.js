@@ -82,6 +82,20 @@ test('config: environment parsing, with bad values refused at start-up', () => {
   assert.throws(() => config.resolve({ powBits: 40 }), /powBits/)
 })
 
+test('config: photos have a quota of their own, and both quotas an alert share', () => {
+  const d = config.resolve(config.fromEnv({}))
+  assert.equal(d.maxHeldCores, 250000, 'text keeps its full quota')
+  assert.equal(d.maxHeldMediaCores, 4000)
+  assert.equal(d.heldAlertPercent, 50)
+  assert.ok(d.maxHeldMediaCores * 1024 * 1024 < 10e9 / 2, 'held photos stay under half the default mirror ceiling')
+  const c = config.resolve(config.fromEnv({ BLIND_API_MAX_HELD_MEDIA_CORES: '10000', BLIND_API_HELD_ALERT_PERCENT: '75' }))
+  assert.equal(c.maxHeldMediaCores, 10000)
+  assert.equal(c.heldAlertPercent, 75)
+  assert.equal(config.resolve(config.fromEnv({ BLIND_API_MAX_HELD_MEDIA_CORES: '0' })).maxHeldMediaCores, 0, '0 holds no photos')
+  assert.throws(() => config.fromEnv({ BLIND_API_MAX_HELD_MEDIA_CORES: 'many' }), /blind api/)
+  for (const pct of ['0', '101']) assert.throws(() => config.resolve(config.fromEnv({ BLIND_API_HELD_ALERT_PERCENT: pct })), /heldAlertPercent/)
+})
+
 test('limits: token buckets refill, and no map grows past its ceiling', async () => {
   let now = 0
   const limiter = new KeyedLimiter({ ratePerMinute: 2, maxKeys: 100, now: () => now })

@@ -66,9 +66,11 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_API_V2_SWEEP_FROM` | off | ISO date or epoch ms when v2 per-block aging starts; set to the later of W17 + 30 days and deploy + 30 days |
 | `BLIND_API_HOST_DAILY_BYTES` | `200mb` | Bytes one remote address may upload in 24 hours |
 | `BLIND_API_HOST_CAPS` | none | Per-address overrides, `ip=size,…`, for addresses that front many users: the web app's dht-relay. Never Nym exits: web replication arrives through the dht-relay, so an exit here only lifts the cap for UDP tunnelled through a Nym IP-router exit. Such an address carries web traffic only: it may register held cores (bounded by their holds' budgets and proof of work, and not charged to its cap) and no v2 core at all, since the web never registers one. Don't list an address phones connect through |
-| `BLIND_API_MAX_HELD_CORES` | `250000` | v3 holds at once (503 past it) |
+| `BLIND_API_MAX_HELD_CORES` | `250000` | v3 text holds at once (503 past it). Photos never count here |
+| `BLIND_API_MAX_HELD_MEDIA_CORES` | `4000` | v3 photo holds at once (503 past it), a quota of their own so photos can never refuse a text hold. A photo hold declares at most 1 MiB, so the default bounds held photos at about 4.2 GB, under half the default `BLIND_PEER_MAX_STORAGE`; raise the two together (quota × 1.05 MB ≤ half the storage). `0` holds no photos |
+| `BLIND_API_HELD_ALERT_PERCENT` | `50` | Share of either quota at which the API logs one `blind api alert:` line and counts `alert.textHeld` or `alert.mediaHeld`; again only after the count falls back below it |
 | `BLIND_API_MAX_RPM` | `12000` | Overload guard over every request, before any check. Not a fairness limit: every web user shares the Nym exits and the relay, so a ceiling near honest load lets one client 429 them all. Keep it at or below a tenth of the history nonce table (125,000) |
-| `BLIND_API_NEW_CORES_RPM` | `1200` | Holds for cores the API has no record or stub of, charged after the signature and proof of work; releases of such cores, which carry no proof of work, have a bucket of their own at the same rate. Renewals and acks of held cores never wait on either |
+| `BLIND_API_NEW_CORES_RPM` | `1200` | Holds for cores the API has no record or stub of, charged after the signature and proof of work; releases of such cores, which carry no proof of work, have a bucket of their own at the same rate. Text and photos each have their own pair of buckets at this rate, so a burst of photos never delays text. Renewals and acks of held cores never wait on either |
 | `BLIND_API_HISTORY_RPM` | `10` | Signed history-listing requests per identity per minute |
 | `BLIND_API_SWEEP_INTERVAL_MS` | 1 hour | Retention sweep period |
 
@@ -146,6 +148,22 @@ handle /v3/blind/* {
 A POST of `{}` to `https://<host>/v3/blind/hold` answers 400; 404 means the
 prefix was stripped. The API logs one aggregate metrics line an hour and
 nothing per request: no address, key or body.
+
+### Text and photo quotas
+
+A hold says whether it holds text or a photo (`wire/hold.js`: v1 holds are
+text; v2 holds sign a kind), and a core keeps the kind of its first hold.
+Text holds count against `BLIND_API_MAX_HELD_CORES` and photo holds against
+`BLIND_API_MAX_HELD_MEDIA_CORES`, each with its own new-core buckets, so a
+full photo quota refuses only new photos (`holdRefused.media-full`) and text
+keeps its whole quota (`holdRefused.full`). Under storage pressure, after
+the largest recent writers, held photos are evicted before held text.
+
+On the O2 dashboard, watch the gauges `heldText` and `heldMedia` (counts)
+and `heldTextPercent` and `heldMediaPercent` (share of each quota), and
+alert on the `blind api alert:` log line or the `alert.textHeld` and
+`alert.mediaHeld` counters, which fire at `BLIND_API_HELD_ALERT_PERCENT`
+(50% by default, the H5 threshold). `heldCores` is still every hold.
 
 ## What the server can and cannot see
 
