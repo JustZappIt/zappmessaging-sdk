@@ -69,6 +69,7 @@ test('o2 env templates parse and hold the launch values', () => {
   assert.equal(api.maxHeldMediaCores, 4000)
   assert.equal(api.heldAlertPercent, 50)
   assert.equal(api.v2SweepFrom, null)
+  assert.equal(api.compactIntervalMs, 24 * 60 * 60 * 1000)
   assert.deepEqual(api.hostCaps, { '192.0.2.10': 10 * 1000 ** 3 })
 
   const box = mailbox.resolve(mailbox.fromEnv(filled(template('deploy/vm/mailbox.env.example'))))

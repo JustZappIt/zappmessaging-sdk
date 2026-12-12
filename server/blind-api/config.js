@@ -28,6 +28,10 @@ const DEFAULTS = Object.freeze({
   checkpointIntervalMs: 60 * 60 * 1000,
   maxCheckpoints: 800,
   sweepIntervalMs: 60 * 60 * 1000,
+  // Least time between two RocksDB compactions, run after a sweep that
+  // deleted something, so deleted bytes leave the disk (compaction.js).
+  // 0 = never: the 30-day promise then rests on RocksDB's own compactions.
+  compactIntervalMs: DAY,
   // D12: the v2 sweep starts at W17 + 30 days, by configuration. null = off.
   v2SweepFrom: null,
 
@@ -142,7 +146,8 @@ function fromEnv (env = process.env) {
     maxRequestsPerMinute: integer(env.BLIND_API_MAX_RPM, DEFAULTS.maxRequestsPerMinute),
     newCoresPerMinute: integer(env.BLIND_API_NEW_CORES_RPM, DEFAULTS.newCoresPerMinute),
     historyPerIdentityPerMinute: integer(env.BLIND_API_HISTORY_RPM, DEFAULTS.historyPerIdentityPerMinute),
-    sweepIntervalMs: integer(env.BLIND_API_SWEEP_INTERVAL_MS, DEFAULTS.sweepIntervalMs)
+    sweepIntervalMs: integer(env.BLIND_API_SWEEP_INTERVAL_MS, DEFAULTS.sweepIntervalMs),
+    compactIntervalMs: integer(env.BLIND_API_COMPACT_INTERVAL_MS, DEFAULTS.compactIntervalMs)
   }
 }
 
@@ -157,6 +162,7 @@ function resolve (opts = {}) {
   if (!Number.isSafeInteger(out.heldAlertPercent) || out.heldAlertPercent < 1 || out.heldAlertPercent > 100) {
     throw new Error('blind api: heldAlertPercent must be 1 to 100')
   }
+  if (!Number.isSafeInteger(out.compactIntervalMs) || out.compactIntervalMs < 0) throw new Error('blind api: compactIntervalMs must be a non-negative integer')
   for (const key of ['newCoresPerMinute', 'historyPerIdentityPerMinute', 'historyMaxCores', 'historyPageSize', 'historyScanLimit', 'historyMaxNonces']) {
     if (!Number.isSafeInteger(out[key]) || out[key] < 1) throw new Error('blind api: ' + key + ' must be a positive integer')
   }

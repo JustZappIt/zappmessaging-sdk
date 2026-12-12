@@ -56,10 +56,10 @@ On the relay box: `umask 077; wg genkey | tee /etc/wireguard/relay.key | wg pubk
 
 ## 4. Blind peer and mailbox on the VM (first, before any client)
 
-The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web must ship #121's re-vendor). Nothing about the phones changes: FCM forwarding, its rate limit and the doorbell stay in the wrapper.
+The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web must ship #121's re-vendor), with `blind-api/compaction.js` (see "Compaction" below). Nothing about the phones changes: FCM forwarding, its rate limit and the doorbell stay in the wrapper.
 
 1. **Snapshot.** Run the O1 snapshot again (`server/deploy/snapshot/collect.js`, then `verify.js` on your machine) and confirm `/opt/zapp-blind-push/blind-peer-server.js` is the G1 state: `sha256sum` prints `a40787700f3492cda82eae5fda4749a55b29e964d18cdb6c768f97a8caf07001` (zapp-android's wrapper plus `live-wrapper-wakeup-off.patch`). If it differs, the live wrapper holds something the repository doesn't (the doorbell, say): stop and diff it before patching.
-2. **Stop and back up** (window starts). First check that the old `blind-peer.service`, if the host has one, is inactive and disabled (`systemctl is-active blind-peer; systemctl is-enabled blind-peer`), because it would clash on ports 49739 and 49737. Then `systemctl stop zapp-blind-peer; tar -C /var/lib -czf /root/zapp-blind-peer-pre-o2.tgz zapp-blind-peer`.
+2. **Stop and back up** (window starts). First check that the old `blind-peer.service`, if the host has one, is inactive and disabled (`systemctl is-active blind-peer; systemctl is-enabled blind-peer`), because it would clash on ports 49739 and 49737. Then `systemctl stop zapp-blind-peer; tar -C /var/lib -czf /root/zapp-blind-peer-pre-o2.tgz zapp-blind-peer`. After the backup, `df -h /var/lib/zapp-blind-peer` must show more free space than `du -sh /var/lib/zapp-blind-peer`: the first compaction after the start rewrites the mirror (see "Compaction" below).
 3. **Vendor the server code.** From a checkout of this repository at the deploy commit, copy `server/invite-mailbox.js media-retention.js blind-relay.js inert-wakeup.js` and the directories `server/mailbox/` and `server/blind-api/` (with `wire/`) into `/opt/zapp-blind-push/vendor/` (root:root, 0644 files, 0755 dirs). Then:
    ```sh
    cd /opt/zapp-blind-push
@@ -92,7 +92,8 @@ The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web m
 - The phones still get pushes: `notification forwarded` lines keep appearing in the journal.
 - G1's checks still hold (plan (b), "Verify afterwards"): the stranger probe gets nothing, two phones exchange a DM with one offline, FCM arrives (store build), the ntfy doorbell rings (foss build), and `register-push-endpoint` answers.
 
-**Open (M8, deletion is logical only):** nothing in the server compacts RocksDB yet, so purged bytes can stay on disk until RocksDB compacts on its own. Confirm the VM's boot volume is encrypted at rest (Oracle encrypts block volumes by default; check the console).
+**Compaction (M8, deletion is logical only):** the blind API compacts the blind peer's RocksDB and its own after a sweep that follows a deletion, at most once per `BLIND_API_COMPACT_INTERVAL_MS` (a day), and always after the first sweep at start (server/README.md, "Deleted bytes leave the disk"). Each run rewrites the live mirror (hence the free-space check in step 2). Within a few minutes of step 7 the journal shows `compaction: done in Ns`: that first run is the measurement on this VM, so note N. If it says `compaction: failed`, or N is near an hour (the sweep period), report it.
+The MANIFEST keeps SST boundary keys (a core key or referrer, never a block) until RocksDB reopens the database: a restart of `zapp-blind-peer` in a quiet moment, at least once every 30 days, clears them. Confirm the VM's boot volume is encrypted at rest (Oracle encrypts block volumes by default; check the console).
 
 ## 5. Alerts on the VM
 
@@ -113,7 +114,7 @@ ALERT_STATE_DIR=/tmp/o2-test node /opt/zapp-o2/o2-alert.js --journal-file /tmp/o
 rm -r /tmp/o2-test /tmp/o2-test.txt
 ```
 
-**Done:** the test message arrives where the owner watches; `systemctl list-timers zapp-o2-alert.timer` shows the next run; `journalctl -u zapp-o2-alert -n 5` shows `o2-alert: N line(s), 0 alert(s)`. It forwards the `blind api alert:` line (50% of either quota) and any rise of `holdRefused.full`, `holdRefused.media-full`, `purged.lapsed` and `dedupeDropped`.
+**Done:** the test message arrives where the owner watches; `systemctl list-timers zapp-o2-alert.timer` shows the next run; `journalctl -u zapp-o2-alert -n 5` shows `o2-alert: N line(s), 0 alert(s)`. It forwards the `blind api alert:` line (50% of either quota) and any rise of `holdRefused.full`, `holdRefused.media-full`, `purged.lapsed`, `dedupeDropped` and `compactionErrors`.
 
 ## 6. The relay on the relay box
 

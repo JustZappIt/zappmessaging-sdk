@@ -24,6 +24,7 @@ const { Metrics } = require('./metrics')
 const { attachPeer } = require('./peer')
 const { HoldService } = require('./holds')
 const { Retention } = require('./retention')
+const { Compaction, compactionTargets } = require('./compaction')
 const { HistoryService } = require('./history')
 const { PATH: HISTORY_PATH } = require('./wire/history')
 const { createHttpServer, createRoutes } = require('./http')
@@ -63,7 +64,10 @@ async function attachBlindApi (blindPeer, opts = {}) {
   })
   holds = new HoldService({ state, peer, held, mutex, growth, config, metrics, now, log })
   await holds.load()
-  const retention = new Retention({ blindPeer, state, peer, holds, growth, mutex, config, metrics, now, log })
+  const targets = compactionTargets(blindPeer, state)
+  if (config.compactIntervalMs && targets.length < 3) log('compaction: rocksdb-native lacks compact(), ' + (3 - targets.length) + ' database(s) skipped')
+  const compaction = new Compaction({ targets, state, intervalMs: config.compactIntervalMs, metrics, now, log })
+  const retention = new Retention({ blindPeer, state, peer, holds, growth, mutex, compaction, config, metrics, now, log })
   await retention.markDeploy()
 
   const history = new HistoryService({ blindPeer, held, config, metrics, now })
@@ -107,6 +111,7 @@ async function attachBlindApi (blindPeer, opts = {}) {
     history,
     peer,
     retention,
+    compaction,
     state,
     metrics: snapshot,
     logMetrics,

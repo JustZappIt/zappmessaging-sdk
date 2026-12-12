@@ -73,6 +73,7 @@ key. Allow UDP and TCP 49737. All three services run under that one key.
 | `BLIND_API_NEW_CORES_RPM` | `1200` | Holds for cores the API has no record or stub of, charged after the signature and proof of work; releases of such cores, which carry no proof of work, have a bucket of their own at the same rate. Text and photos each have their own pair of buckets at this rate, so a burst of photos never delays text. Renewals and acks of held cores never wait on either |
 | `BLIND_API_HISTORY_RPM` | `10` | Signed history-listing requests per identity per minute |
 | `BLIND_API_SWEEP_INTERVAL_MS` | 1 hour | Retention sweep period |
+| `BLIND_API_COMPACT_INTERVAL_MS` | 1 day | Least time between two RocksDB compactions, each run after a sweep when anything was deleted since the last (see "Deleted bytes leave the disk"). `0` turns it off, and the 30-day promise then rests on RocksDB's own compactions |
 
 ## Publishing the mailbox over HTTPS
 
@@ -148,6 +149,31 @@ handle /v3/blind/* {
 A POST of `{}` to `https://<host>/v3/blind/hold` answers 400; 404 means the
 prefix was stripped. The API logs one aggregate metrics line an hour and
 nothing per request: no address, key or body.
+
+### Deleted bytes leave the disk
+
+A purge, an aged-out block, a tombstone or a media-retention clear only
+writes RocksDB tombstones: the bytes stay in SST files, blob files and the
+write-ahead log until a compaction drops them. After a sweep, if anything was
+deleted since the last run and `BLIND_API_COMPACT_INTERVAL_MS` (a day) has
+passed since it, the API compacts every RocksDB that holds user data: the
+blind peer's (records, and the `corestore` column family with blocks, trees
+and bitfields) and its own (`BLIND_API_DIR`). A deleted byte is off the disk
+at most a day and a sweep period after its deletion; the first sweep after a
+start always compacts, in case a deletion before the restart wasn't yet. The
+mailbox keeps plain files and unlinks them, so it has nothing to compact.
+
+Each run rewrites the live data (blob garbage collection is forced, since a
+deleted block shares its blob file with live ones), so it needs free disk
+space up to the mirror's size while it runs. It runs off the event loop and
+requests keep being served. It logs one line, `compaction: done in 12.3s`
+(or `compaction: failed`, retried after the next sweep), and counts
+`compactions` and `compactionErrors` in the hourly metrics line.
+
+One thing survives a compaction: the MANIFEST keeps the boundary keys of
+SST files it has seen (a core key, or an index key such as a referrer),
+never a block or a value, and RocksDB writes a fresh one only when it opens
+the database. A restart of the service clears them.
 
 ### Text and photo quotas
 

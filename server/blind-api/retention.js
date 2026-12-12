@@ -15,6 +15,8 @@
  *   returning phone uploads only new blocks. A tombstone goes 30 days after
  *   the phone last registered the core.
  * - Arrival checkpoints of cores the blind peer no longer has are dropped.
+ * - Then, if anything was deleted, RocksDB is compacted, at most once a day
+ *   by default, so the deleted bytes leave the disk too (compaction.js).
  *
  * Announced cores (trusted peers only) are never touched, as in blind-peer's
  * own GC.
@@ -24,13 +26,14 @@ const b4a = require('b4a')
 const { note, agedLength, dropAged, valid } = require('./arrivals')
 
 class Retention {
-  constructor ({ blindPeer, state, peer, holds, growth, mutex, config, metrics, now, log }) {
+  constructor ({ blindPeer, state, peer, holds, growth, mutex, compaction, config, metrics, now, log }) {
     this.blindPeer = blindPeer
     this.state = state
     this.peer = peer
     this.holds = holds
     this.growth = growth
     this.mutex = mutex
+    this.compaction = compaction || null
     this.config = config
     this.metrics = metrics
     this.now = now
@@ -80,6 +83,7 @@ class Retention {
     if (this.config.v2SweepFrom !== null && this.now() >= this.config.v2SweepFrom) await this._sweepV2()
     await this._dropOrphans()
     this.metrics.inc('sweeps')
+    if (this.compaction && !this.closed) await this.compaction.afterSweep()
   }
 
   async _sweepV2 () {
@@ -183,6 +187,7 @@ class Retention {
 
   async close () {
     this.closed = true
+    if (this.compaction) this.compaction.close()
     if (this.timer) clearInterval(this.timer)
     if (this.running) await this.running.catch(() => {})
   }

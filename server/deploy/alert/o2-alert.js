@@ -11,7 +11,7 @@
  *   BLIND_API_HELD_ALERT_PERCENT, SDK #36), forwarded as it is;
  * - a rise in a watched counter of the hourly `... metrics {json}` lines
  *   (ALERT_COUNTERS: holdRefused.full, holdRefused.media-full, purged.lapsed,
- *   dedupeDropped by default). Counters restart at 0 with the process; a
+ *   dedupeDropped, compactionErrors by default). Counters restart at 0 with the process; a
  *   value below the last one seen counts as a restart.
  *
  * Every line it reads is already aggregate (plan i): counts, never an address
@@ -35,7 +35,7 @@ const http = require('http')
 const https = require('https')
 const { spawnSync } = require('child_process')
 
-const DEFAULT_COUNTERS = ['holdRefused.full', 'holdRefused.media-full', 'purged.lapsed', 'dedupeDropped']
+const DEFAULT_COUNTERS = ['holdRefused.full', 'holdRefused.media-full', 'purged.lapsed', 'dedupeDropped', 'compactionErrors']
 // Anchored: the API writes the line itself (--output=cat), so the same words
 // inside another line (an error message, say) are never forwarded.
 const ALERT_LINE = /^blind api alert: .*/
