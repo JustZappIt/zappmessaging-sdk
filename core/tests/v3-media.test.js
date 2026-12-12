@@ -181,7 +181,24 @@ test('tampered padding: bytes in the padding, or a signed size that moves where 
   await a.messenger.send(conv, { media: dirty.descriptor })
   await a.messenger.send(conv, { media: longer.descriptor })
   await until(() => bIn.filter(m => m.body.media).length === 2, { what: 'descriptors' })
-  for (const msg of bIn.filter(m => m.body.media)) {
+  // The descriptor's block count, but a last block far past its step: refused
+  // from the signed tree's byte size, before one block is fetched.
+  const bloated = await forged(a, conv, bytes, {}, {
+    padding: real => {
+      const blocks = media.toBlocks(media.pad(real))
+      blocks[blocks.length - 1] = b4a.concat([blocks[blocks.length - 1], b4a.alloc(8 * media.PAD_STEP)])
+      return blocks
+    }
+  })
+  t.after(() => bloated.core.close())
+  let uploaded = 0
+  bloated.core.on('upload', () => uploaded++)
+  await a.messenger.send(conv, { media: bloated.descriptor })
+  await until(() => bIn.filter(m => m.body.media).length === 3, { what: 'descriptors' })
+  const bloatedRef = refOf(bIn.filter(m => m.body.media)[2])
+  await untilState(b, conv, bloatedRef, 'failed')
+  assert.deepEqual([(await statusOf(b, conv, bloatedRef)).reason, (await statusOf(b, conv, bloatedRef)).done, uploaded], ['mismatch', 0, 0])
+  for (const msg of bIn.filter(m => m.body.media).slice(0, 2)) {
     const ref = refOf(msg)
     await untilState(b, conv, ref, 'failed')
     assert.equal((await statusOf(b, conv, ref)).reason, 'mismatch')

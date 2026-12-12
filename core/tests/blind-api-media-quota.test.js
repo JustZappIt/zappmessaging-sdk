@@ -12,6 +12,8 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const crypto = require('hypercore-crypto')
+const b4a = require('b4a')
+const sodium = require('sodium-universal')
 const { startRealBlindPeer } = require('./helpers/v3-real-blind-peer')
 const { until } = require('./helpers/blind-peer-net')
 const { writerCore, signed, upload, blocksHeld } = require('./helpers/blind-api-fixtures')
@@ -89,11 +91,28 @@ test('a core\'s kind is fixed at its first hold; a media hold can\'t declare mor
   assert.equal(bp.api.metrics().counters['holdRefused.kind-changed'], 2)
   assert.equal((await bp.api.state.get('h', asMedia.w.key)).kind, 'media')
 
-  // Over one unit: refused on its signed bytes, so no client can sign one either.
-  const w = await writerCore(t, 1)
-  const body = await signed(bp, w.core, { tokens: [token()], kind: 'text', budget: 2 * 1024 * 1024 })
-  await assert.rejects(bp.post('v3/blind/hold', { ...body, v: 2, kind: 'media' }), e => e.status === 403)
+  // Over one unit: refused by the server even when the writer signed it (a
+  // client that skips signHold's own check), and counted as a bad budget.
+  const asMediaV2 = async budget => {
+    const w = await writerCore(t, 1)
+    const body = await signed(bp, w.core, { tokens: [token()], kind: 'text', budget })
+    return { ...body, v: 2, kind: 'media', sig: signV2Media(body, w.core.keyPair.secretKey) }
+  }
+  assert.ok(await bp.post('v3/blind/hold', await asMediaV2(1024 * 1024)), 'one unit, signed this way, is accepted')
+  await assert.rejects(bp.post('v3/blind/hold', await asMediaV2(2 * 1024 * 1024)), e => e.status === 403 && /budget/.test(e.message))
 })
+
+/** wire/hold.js's v2 signed bytes for kind 1 (media), built here so no budget check runs before the server's. */
+function signV2Media (body, secretKey) {
+  const head = b4a.alloc(32 + 8 * 4 + 4)
+  head.set(b4a.from(body.core, 'hex'), 0)
+  for (const [i, value] of [body.seq, body.ts, body.start, body.budget].entries()) head.writeUIntBE(value, 32 + 8 * i + 2, 6)
+  head.writeUInt32BE(body.tokens.length, 64)
+  const bytes = b4a.concat([b4a.from('zapp-hold:v2'), b4a.from([1]), head, ...body.tokens.map(x => b4a.from(x, 'hex'))])
+  const sig = b4a.alloc(sodium.crypto_sign_BYTES)
+  sodium.crypto_sign_detached(sig, bytes, secretKey)
+  return b4a.toString(sig, 'hex')
+}
 
 test('photos have their own new-core bucket: a burst of first photo holds never delays a first text hold', async t => {
   const bp = await startRealBlindPeer(t, { api: { newCoresPerMinute: 2 } })

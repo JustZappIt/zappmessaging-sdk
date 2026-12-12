@@ -52,7 +52,8 @@ async function stored (store, coreHex) {
 }
 
 /**
- * A media core with `bytes` (zero-padded, or as `padding` makes them), and a
+ * A media core with `bytes` (zero-padded, or as `padding` makes them: bytes,
+ * or the blocks themselves), and a
  * descriptor saying what the caller likes about it, signed by `peer`: sizes
  * in `over` are signed into the binding too.
  */
@@ -62,7 +63,8 @@ async function forged (peer, conv, bytes, over = {}, { id = media.mediaIdOf(byte
   await core.ready()
   const size = over.size ?? bytes.byteLength
   const sizes = { size, stored: over.stored ?? media.paddedSize(size) }
-  await core.append(media.toBlocks(padding ? padding(bytes) : media.pad(bytes)))
+  const data = padding ? padding(bytes) : media.pad(bytes)
+  await core.append(Array.isArray(data) ? data : media.toBlocks(data))
   const info = media.imageInfo(bytes)
   const descriptor = {
     v: media.VERSION,
