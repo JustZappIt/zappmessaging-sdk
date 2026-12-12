@@ -14,7 +14,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const crypto = require('hypercore-crypto')
 const hold = require('../lib/v3/hold')
-const { stampHold } = require('../lib/v3/pow')
+const { stampHold, verifyHoldStamp } = require('../lib/v3/pow')
 const { BlindPeerClient } = require('../lib/v3/blind-peer-client')
 const { Delivery } = require('../lib/v3/delivery')
 const { MemoryKV } = require('../lib/v3/memory-kv')
@@ -50,6 +50,16 @@ test('an old period\'s stamp is refused on a new hold, and relabelling its perio
   const tk = token()
   const first = await signed(bp, w.core, { tokens: [tk] })
   assert.equal(first.pow.period, p - 1)
+  // At the test's low bits, the old nonces also meet period p's key about
+  // 1 time in 16 per unit. Re-stamp until they don't, so the relabel below
+  // is refused for redoing no work, not passed by luck.
+  const relabelPasses = (pow) => {
+    try {
+      verifyHoldStamp({ ...pow, period: p }, { core: first.core, budget: first.budget, bits: bp.api.config.powBits, ts: p * hold.HOLD_PERIOD_MS })
+      return true
+    } catch { return false }
+  }
+  while (relabelPasses(first.pow)) first.pow = await restamp(bp, first)
   await bp.post(PATH, first)
   assert.equal((await bp.api.state.get('h', w.key)).period, p - 1)
 
