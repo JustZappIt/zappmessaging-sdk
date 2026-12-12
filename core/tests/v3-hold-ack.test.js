@@ -441,7 +441,7 @@ test('a photo whose re-hold keeps failing ends failed, honestly: unreachable aft
   assert.deepEqual([refused.state, refused.reason], ['failed', 'refused'])
 })
 
-test('a photo whose renewal fails at a period edge while its blocks arrive is not sent on the old period', async () => {
+test('a photo whose renewal fails at a period edge once its blocks are all held is sent on the old stamp, which outlasts it', async () => {
   const edge = (hold.holdPeriod(Date.now()) + 1) * hold.HOLD_PERIOD_MS
   const clock = { now: edge - 60 * 1000 }
   let error = null
@@ -459,14 +459,11 @@ test('a photo whose renewal fails at a period edge while its blocks arrive is no
   assert.equal(posted.length, 2)
   assert.ok(rec.message, 'the blind peer has it all: the descriptor goes out')
   assert.equal(rec.period, hold.holdPeriod(edge) - 1)
-  assert.equal(rec.state, 'sending', 'not sent on the old period')
-
-  error = null
-  clock.now = rec.retryAt
-  await uploads._evaluate(rec)
-  assert.equal(posted.length, 3)
-  assert.equal(hold.holdPeriod(posted[2].ts), hold.holdPeriod(edge))
-  assert.deepEqual([rec.period, rec.state], [hold.holdPeriod(edge), 'sent'])
+  // The old stamp keeps the core until its period after next, past this
+  // photo's own retention: nothing is left to upload, so no renewal is owed.
+  assert.ok((rec.period + 2) * hold.HOLD_PERIOD_MS >= rec.createdAt + uploads.M.retentionMs)
+  assert.equal(rec.state, 'sent')
+  assert.equal(uploads._active(rec), false)
 })
 
 test('ack queue: acks that fell due while the tab was closed are spread again, not sent together on reopen', async () => {

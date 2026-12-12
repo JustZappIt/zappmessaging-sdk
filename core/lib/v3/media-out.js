@@ -25,7 +25,7 @@
  * States: 'uploading' (to the blind peer, before the descriptor), 'sending'
  * (descriptor out; recipients or the blind peer still fetching, or a hold
  * update still to make), 'sent' (the blind peer holds every block, under a
- * hold of this period listing every recipient it must), 'delivered' (every recipient was seen
+ * hold listing every recipient it must), 'delivered' (every recipient was seen
  * holding it, over a direct connection), 'failed' (the blind peer refused
  * the hold or stayed unreachable, the descriptor out or not, or the
  * descriptor couldn't be written; retry() tries again).
@@ -345,9 +345,12 @@ class MediaUploads {
     if (rec.message) {
       const everyone = rec.recipients.filter(r => this._stillMember(rec, r)).every(has)
       // 'sent' ends the evaluations, so only once the hold is all it must be:
-      // every block, every recipient added to it, this period's stamp. A
-      // failed update keeps it 'sending' and is retried until it gives up.
-      const holdReady = rec.registered && rec.held >= rec.blocks && !rec.adding && rec.period === holdPeriod(this.m.now())
+      // every block, and every recipient added to it. A failed update keeps
+      // it 'sending' and is retried until it gives up. A stale stamp is no
+      // reason to wait: one covers its period and the next, so blocks it
+      // holds outlast this record's retention, and renewals are only for
+      // blocks still to upload (server/blind-api/holds.js).
+      const holdReady = rec.registered && rec.held >= rec.blocks && !rec.adding
       if (everyone) rec.state = 'delivered'
       else if (rec.state !== 'failed') rec.state = holdReady ? 'sent' : 'sending'
       if (rec.state === 'delivered' && rec.registered) {
