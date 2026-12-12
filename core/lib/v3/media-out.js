@@ -23,10 +23,12 @@
  *   hold, and the core uploaded if it wasn't.
  *
  * States: 'uploading' (to the blind peer, before the descriptor), 'sending'
- * (descriptor out; recipients or the blind peer still fetching), 'sent' (the
- * blind peer holds every block), 'delivered' (every recipient was seen
+ * (descriptor out; recipients or the blind peer still fetching, or a hold
+ * update still to make), 'sent' (the blind peer holds every block, under a
+ * hold listing every recipient it must), 'delivered' (every recipient was seen
  * holding it, over a direct connection), 'failed' (the blind peer refused
- * the hold, or the descriptor couldn't be written; retry() tries again).
+ * the hold or stayed unreachable, the descriptor out or not, or the
+ * descriptor couldn't be written; retry() tries again).
  *
  * The record is persisted, so a closed tab resumes the upload and sends the
  * descriptor when it reopens. It ends at 'delivered' (any hold released),
@@ -116,6 +118,7 @@ class MediaUploads {
       pending: held,
       registered: false,
       dirty: !!this.client && absent.length > 0,
+      adding: false,
       lastSeq: 0,
       held: 0,
       checkAt: 0,
@@ -320,6 +323,7 @@ class MediaUploads {
       if (late.length) {
         rec.pending.push(...late)
         rec.dirty = true
+        rec.adding = true // not 'sent' until a hold lists them (_syncHold)
       }
     }
 
@@ -340,8 +344,15 @@ class MediaUploads {
     }
     if (rec.message) {
       const everyone = rec.recipients.filter(r => this._stillMember(rec, r)).every(has)
+      // 'sent' ends the evaluations, so only once the hold is all it must be:
+      // every block, and every recipient added to it. A failed update keeps
+      // it 'sending' and is retried until it gives up. A stale stamp is no
+      // reason to wait: one covers its period and the next, so blocks it
+      // holds outlast this record's retention, and renewals are only for
+      // blocks still to upload (server/blind-api/holds.js).
+      const holdReady = rec.registered && rec.held >= rec.blocks && !rec.adding
       if (everyone) rec.state = 'delivered'
-      else if (rec.state !== 'failed') rec.state = (rec.registered && rec.held >= rec.blocks) ? 'sent' : 'sending'
+      else if (rec.state !== 'failed') rec.state = holdReady ? 'sent' : 'sending'
       if (rec.state === 'delivered' && rec.registered) {
         rec.pending = []
         rec.dirty = true
@@ -410,6 +421,7 @@ class MediaUploads {
     rec.failures = 0
     rec.retryAt = 0
     rec.dirty = false
+    rec.adding = false
     rec.registered = rec.pending.length > 0
   }
 
