@@ -43,6 +43,12 @@
  * a hold unit's work: about 0.5-1 s per unit in a browser by M8's estimate
  * (0.3 s in Node with sodium-native; UNVERIFIED in browsers until W8
  * measures), so a DM invite costs about 1 s and a full group invite 2-3 s.
+ *
+ * Both stamps take an optional AbortSignal (`{ signal }`). The work checks it
+ * before it starts and after each yield (every YIELD_EVERY hashes), so an
+ * abort stops the hashing within one chunk and the stamp rejects with an
+ * Error named 'AbortError' (`cause` is the signal's reason). The stamp's
+ * format, bits and wire are the same with or without one.
  */
 
 const sodium = require('sodium-universal')
@@ -107,8 +113,20 @@ function holdKey (core, period) {
   return hash([toKey(typeof core === 'string' ? b4a.from(core, 'hex') : core, 'core key'), p])
 }
 
+function checkSignal (signal) {
+  if (signal != null && (typeof signal !== 'object' || typeof signal.aborted !== 'boolean')) throw new Error('pow: bad signal')
+}
+
+/** Always an Error named 'AbortError' (fetch's default abort), with the signal's reason, if any, as its cause. */
+function throwIfAborted (signal) {
+  if (!signal || !signal.aborted) return
+  const err = new Error('pow: aborted', { cause: signal.reason })
+  err.name = 'AbortError'
+  throw err
+}
+
 /** The nonces for `units` units of `key`, each with at least `bits` zero bits. */
-async function work (key, units, bits, prefix) {
+async function work (key, units, bits, prefix, signal) {
   if (!Number.isInteger(bits) || bits < 0 || bits > MAX_BITS) throw new Error('pow: bad bits')
   const out = b4a.alloc(32)
   const nonce = b4a.alloc(NONCE_BYTES)
@@ -119,7 +137,10 @@ async function work (key, units, bits, prefix) {
     sodium.randombytes_buf(nonce)
     while (unitBits(input, nonce, out) < bits) {
       sodium.sodium_increment(nonce)
-      if (++tries % YIELD_EVERY === 0) await new Promise(resolve => setTimeout(resolve, 0))
+      if (++tries % YIELD_EVERY === 0) {
+        await new Promise(resolve => setTimeout(resolve, 0))
+        throwIfAborted(signal)
+      }
     }
     nonces.push(b4a.toString(nonce, 'hex'))
   }
@@ -144,13 +165,16 @@ function check (pow, key, units, bits, prefix, version) {
  * Yields to the event loop now and then, so a worker stays responsive while
  * it works.
  * @param {{ core: string|Buffer, budget: number, ts: number }} hold
- * @param {{ bits?: number }} [opts]
+ * @param {{ bits?: number, signal?: AbortSignal }} [opts] an aborted `signal`
+ *   stops the work and rejects with an AbortError
  */
-async function stampHold ({ core, budget, ts }, { bits = DEFAULT_BITS } = {}) {
+async function stampHold ({ core, budget, ts }, { bits = DEFAULT_BITS, signal } = {}) {
   if (!Number.isInteger(bits) || bits < 0 || bits > MAX_BITS) throw new Error('pow: bad bits')
   if (!Number.isSafeInteger(ts)) throw new Error('pow: the hold\'s ts is required')
+  checkSignal(signal)
+  throwIfAborted(signal)
   const period = holdPeriod(ts)
-  const nonces = await work(holdKey(core, period), unitsFor(budget), bits, PREFIX)
+  const nonces = await work(holdKey(core, period), unitsFor(budget), bits, PREFIX, signal)
   return { v: HOLD_VERSION, bits, period, nonces }
 }
 
@@ -183,10 +207,13 @@ function depositKey (to, box) {
  * seam, `stamp(box, to)`.
  * @param {Buffer} box the sealed box, as deposited
  * @param {string|Buffer} to the recipient tag it is filed under
- * @param {{ bits?: number }} [opts]
+ * @param {{ bits?: number, signal?: AbortSignal }} [opts] an aborted `signal`
+ *   stops the work and rejects with an AbortError
  */
-async function stampDeposit (box, to, { bits = DEPOSIT_BITS } = {}) {
-  return { v: VERSION, bits, nonces: await work(depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX) }
+async function stampDeposit (box, to, { bits = DEPOSIT_BITS, signal } = {}) {
+  checkSignal(signal)
+  throwIfAborted(signal)
+  return { v: VERSION, bits, nonces: await work(depositKey(to, box), depositUnits(box.byteLength), bits, DEPOSIT_PREFIX, signal) }
 }
 
 /**
