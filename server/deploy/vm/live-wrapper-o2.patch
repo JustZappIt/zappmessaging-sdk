@@ -1,0 +1,92 @@
+Reference for O2 (G1b mailbox v3 + G4 blind API) against the live wrapper
+/opt/zapp-blind-push/blind-peer-server.js as G1 left it (zapp-android
+docs/notifications/deployment/blind-push/blind-peer-server.js plus
+live-wrapper-wakeup-off.patch). Apply only after a fresh O1 snapshot shows the
+live wrapper matches; patch and git apply skip this text. If it doesn't apply
+cleanly, make the same three edits by hand: the mailbox takes its options
+from the environment, the blind API is attached before listen(), and close()
+closes it first. Nothing else in the wrapper changes (FCM forwarding, its
+rate limit, the doorbell).
+
+It needs, in /opt/zapp-blind-push/vendor/, this repository's server/ at
+7349a8c or later: invite-mailbox.js, media-retention.js, blind-relay.js,
+inert-wakeup.js, mailbox/ and blind-api/ (wire/ included). O2-RUNBOOK.md,
+step 4, has the commands. The settings move from blind-peer.json's mailbox
+keys to /etc/zapp-blind-push/mailbox.env and blind-api.env, loaded by
+zapp-blind-peer.o2.conf. Before restarting:
+
+  node --check /opt/zapp-blind-push/blind-peer-server.js
+
+--- a/blind-peer-server.js
++++ b/blind-peer-server.js
+@@ -13,6 +13,12 @@
+ const { attachMediaRetention } = require('./vendor/media-retention')
+ // Wakeup is switched off at construction: see vendor/inert-wakeup.js.
+ const { inertWakeup, assertWakeupOff } = require('./vendor/inert-wakeup')
++// O2: the mailbox and the v3 blind API read their settings from the
++// environment (EnvironmentFile in zapp-blind-peer.o2.conf), as
++// server/blind-peer-relay.js does.
++const mailboxConfig = require('./vendor/mailbox/config')
++const { attachBlindApi } = require('./vendor/blind-api')
++const blindApiConfig = require('./vendor/blind-api/config')
+ 
+ const configPath = path.resolve(process.argv[2] || '/etc/zapp-blind-push/blind-peer.json')
+ const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+@@ -60,10 +66,12 @@
+ let connectionRelay = null
+ let inviteMailbox = null
+ let mediaRetention = null
++let blindApi = null
+ 
+ async function close () {
+   if (closing) return
+   closing = true
++  if (blindApi) await blindApi.close()
+   if (mediaRetention) await mediaRetention.close()
+   if (inviteMailbox) await inviteMailbox.close()
+   if (connectionRelay) await connectionRelay.close()
+@@ -83,21 +91,15 @@
+   connectionRelay = attachBlindRelay(blindPeer, {
+     log: (message) => process.stderr.write(message + '\n')
+   })
++  const mailboxOptions = mailboxConfig.fromEnv(process.env)
+   inviteMailbox = attachInviteMailbox(blindPeer, {
+-    directory: config.inviteMailboxDir || path.join(config.storage, 'invite-mailbox'),
+-    maxPerRecipient: positiveInteger(config.maxInvitesPerRecipient, 100),
+-    maxPerSender: positiveInteger(config.maxInvitesPerSender, 8),
+-    maxTotal: positiveInteger(config.maxInvitesTotal, 10000),
+-    maxBytesPerRecipient: positiveInteger(config.maxInviteBytesPerRecipient, 256 * 1024),
+-    maxHttpRequestsPerMinute: positiveInteger(config.maxInviteRequestsPerMinute, 600),
++    ...mailboxOptions,
++    directory: mailboxOptions.directory || config.inviteMailboxDir || path.join(config.storage, 'invite-mailbox'),
+     log: (message) => process.stdout.write(message + '\n')
+   })
+-  // Loopback only. Caddy publishes it, and must strip the path prefix — see
+-  // README.md; without that every mailbox request returns 404.
+-  await inviteMailbox.listenHttp(
+-    positiveInteger(config.inviteMailboxHttpPort, 49739),
+-    config.inviteMailboxHttpHost || '127.0.0.1'
+-  )
++  // Loopback only (INVITE_MAILBOX_HTTP_HOST). Caddy publishes it, and must
++  // strip the path prefix: see README.md.
++  await inviteMailbox.listenHttp()
+   // Image cores are forgotten a week after their last new block. Message
+   // history is kept out of the sweep: every record that exists when this first
+   // runs on a relay is promoted once, and message-core registrations are
+@@ -109,6 +111,16 @@
+     log: (message) => process.stdout.write(message + '\n')
+   })
+ 
++  // The v3 API's registration gate must be in place before listen().
++  const apiOptions = blindApiConfig.fromEnv(process.env)
++  blindApi = await attachBlindApi(blindPeer, {
++    ...apiOptions,
++    directory: apiOptions.directory || path.join(config.storage, 'blind-api'),
++    log: (message) => process.stdout.write(message + '\n')
++  })
++  // Loopback only (BLIND_API_HTTP_HOST). Caddy publishes /v3/blind/* unstripped.
++  await blindApi.listenHttp()
++
+   await blindPeer.listen()
+   process.stdout.write('blind-peer ready: ' + Id.normalize(blindPeer.publicKey) + '\n')
+ }

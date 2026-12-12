@@ -9,6 +9,9 @@
 
 # OWNER: the push host name; its DNS A/AAAA records point at the relay box.
 push.example.invalid {
+	# The WireGuard address only (plan, P1 review): nothing on the home LAN can
+	# reach it. Caddy must start after wg0 (server/deploy/pi/caddy-after-wg.conf).
+	bind 10.66.0.2
 	# Only the API: anything else is 404.
 	handle /v1/push/* {
 		reverse_proxy 127.0.0.1:8790
