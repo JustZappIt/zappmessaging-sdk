@@ -159,16 +159,20 @@ deleted since the last run and `BLIND_API_COMPACT_INTERVAL_MS` (a day) has
 passed since it, the API compacts every RocksDB that holds user data: the
 blind peer's (records, and the `corestore` column family with blocks, trees
 and bitfields) and its own (`BLIND_API_DIR`). A deleted byte is off the disk
-at most a day and a sweep period after its deletion; the first sweep after a
-start always compacts, in case a deletion before the restart wasn't yet. The
+at most a day, a sweep period and one run after its deletion. The first
+sweep after a start compacts if the last run (kept in the API's database) is
+over a day old, since a deletion before the restart may still be pending. The
 mailbox keeps plain files and unlinks them, so it has nothing to compact.
 
 Each run rewrites the live data (blob garbage collection is forced, since a
 deleted block shares its blob file with live ones), so it needs free disk
-space up to the mirror's size while it runs. It runs off the event loop and
-requests keep being served. It logs one line, `compaction: done in 12.3s`
-(or `compaction: failed`, retried after the next sweep), and counts
-`compactions` and `compactionErrors` in the hourly metrics line.
+space up to the mirror's size while it runs, and the mirror grows up to the
+blind peer's `maxBytes`. It runs off the event loop and requests keep being
+served. A stop waits for the database being compacted; if systemd kills the
+service first, RocksDB recovers at the next start and the run is repeated.
+It logs one line, `compaction: done in 12.3s` (or `compaction: failed`,
+retried after the next sweep), and counts `compactions` and
+`compactionErrors` in the hourly metrics line.
 
 One thing survives a compaction: the MANIFEST keeps the boundary keys of
 SST files it has seen (a core key, or an index key such as a referrer),
