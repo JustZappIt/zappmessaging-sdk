@@ -59,7 +59,7 @@ On the relay box: `umask 077; wg genkey | tee /etc/wireguard/relay.key | wg pubk
 The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web must ship #121's re-vendor). Nothing about the phones changes: FCM forwarding, its rate limit and the doorbell stay in the wrapper.
 
 1. **Snapshot.** Run the O1 snapshot again (`server/deploy/snapshot/collect.js`, then `verify.js` on your machine) and confirm `/opt/zapp-blind-push/blind-peer-server.js` is the G1 state: `sha256sum` prints `a40787700f3492cda82eae5fda4749a55b29e964d18cdb6c768f97a8caf07001` (zapp-android's wrapper plus `live-wrapper-wakeup-off.patch`). If it differs, the live wrapper holds something the repository doesn't (the doorbell, say): stop and diff it before patching.
-2. **Stop and back up** (window starts): `systemctl stop zapp-blind-peer; tar -C /var/lib -czf /root/zapp-blind-peer-pre-o2.tgz zapp-blind-peer`.
+2. **Stop and back up** (window starts). First check that the old `blind-peer.service`, if the host has one, is inactive and disabled (`systemctl is-active blind-peer; systemctl is-enabled blind-peer`), because it would clash on ports 49739 and 49737. Then `systemctl stop zapp-blind-peer; tar -C /var/lib -czf /root/zapp-blind-peer-pre-o2.tgz zapp-blind-peer`.
 3. **Vendor the server code.** From a checkout of this repository at the deploy commit, copy `server/invite-mailbox.js media-retention.js blind-relay.js inert-wakeup.js` and the directories `server/mailbox/` and `server/blind-api/` (with `wire/`) into `/opt/zapp-blind-push/vendor/` (root:root, 0644 files, 0755 dirs). Then:
    ```sh
    cd /opt/zapp-blind-push
