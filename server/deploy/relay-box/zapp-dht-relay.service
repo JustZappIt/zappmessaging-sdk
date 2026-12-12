@@ -1,0 +1,71 @@
+# /etc/systemd/system/zapp-dht-relay.service: the web app's dht-relay (the R1
+# fork, JustZappIt/zapp-dht-relay) on the relay box, behind Caddy.
+# O2-RUNBOOK.md, step 6. It needs Node 22 or newer at /usr/bin/node and the
+# fork installed at /opt/zapp-dht-relay (npm ci --omit=dev).
+#
+# Flags (the fork's README and bin.js):
+# - loopback WebSocket on 49443; Caddy terminates TLS (no --cert/--key);
+# - --trusted-proxy 127.0.0.1: the client address comes from Caddy's
+#   X-Forwarded-For, so the per-address cap counts clients, not Caddy;
+# - --ip-cap-overrides: the Nym IPR exits' own cap and the longer silence
+#   window. Empty until R1 is turned on; refresh it, then
+#   `systemctl reload zapp-dht-relay` (SIGHUP, the list is re-read);
+# - --max-clients 120 and --max-clients-per-ip 8 are the W0-retuned defaults,
+#   sized for a 4 GB host (README, "Memory sizing"); --silence-timeout 45000
+#   and --listed-silence-timeout 120000 are b7f448f's. Written out so a
+#   change is a visible edit here.
+# Its HyperDHT node binds UDP 49737 (49737-49742 if busy): keep that open, or
+# it warns "firewalled" 30 s after start.
+
+[Unit]
+Description=Zapp dht-relay (WebSocket to HyperDHT, behind Caddy)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/zapp-dht-relay
+ExecStart=/usr/bin/node /opt/zapp-dht-relay/bin.js \
+  --host 127.0.0.1 --port 49443 \
+  --trusted-proxy 127.0.0.1 \
+  --ip-cap-overrides /etc/zapp-dht-relay/ip-cap-overrides.txt \
+  --max-clients 120 --max-clients-per-ip 8 \
+  --silence-timeout 45000 --listed-silence-timeout 120000
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# Writes aggregate lines only: a count line a minute, never a client address.
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+# AF_NETLINK: libuv reads the interface list through it (HyperDHT).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ReadOnlyPaths=/opt/zapp-dht-relay /etc/zapp-dht-relay
+
+# 120 clients x (4 x 4 MiB queued + 1 MiB frame) = 2040 MiB of client buffers
+# at worst, plus the process itself.
+MemoryMax=3G
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,48 @@
+# The web's site block for the blind-peer VM's existing /etc/caddy/Caddyfile.
+# Add it beside the existing sites; leave those (ntfy, the phones'
+# /zapp-invite block) as they are. O2-RUNBOOK.md, step 4.
+#
+# - No `log` directive, here or anywhere in the file: Caddy then writes no
+#   access log (plan i). o2-nolog-check.sh checks it.
+# - CORS is left to the apps: Caddy adds no CORS header and passes OPTIONS
+#   through, and each app answers only its configured origins.
+# - request_buffers: Caddy reads the whole body before it opens a backend
+#   connection, so slow uploads can't hold the backends' 256 connections
+#   (SR M3). max_size answers 413 for anything larger than the backend takes.
+# - X-Forwarded-For: Caddy sets it to the client's address (its default); the
+#   mailbox hashes it in memory to rank depositors, the API ignores it.
+#
+# chats-launch.json (zapp-web) then gets:
+#   "blindPeer": "https://<this host>"
+#   "mailbox":   "https://<this host>/zapp-invite"
+
+# OWNER: the web's blind-peer host name; its DNS A record points at the VM.
+blind.CHANGE_ME.invalid {
+	# The blind API (hold, ack, history): forwarded WITHOUT stripping the
+	# prefix. A POST of {} to /v3/blind/hold answers 400; 404 means stripped.
+	handle /v3/blind/* {
+		request_body {
+			max_size 32KiB
+		}
+		reverse_proxy 127.0.0.1:49741 {
+			request_buffers 32KiB
+		}
+	}
+
+	# The mailbox (v1 and the web's v3): handle_path strips /zapp-invite. A POST
+	# of {} to /zapp-invite/v3/put answers 400; 404 means not stripped. The
+	# largest body is a v3 put, 136 KiB.
+	handle_path /zapp-invite/* {
+		request_body {
+			max_size 160KiB
+		}
+		reverse_proxy 127.0.0.1:49739 {
+			request_buffers 160KiB
+		}
+	}
+
+	handle {
+		respond 404
+	}
+	header -Server
+}

@@ -1,0 +1,13 @@
+# /etc/systemd/system/zapp-o2-alert.timer: runs the alert forwarder every
+# 10 minutes. The metrics lines are hourly, so a rise is seen within the hour.
+
+[Unit]
+Description=Zapp O2 alert forwarding, every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

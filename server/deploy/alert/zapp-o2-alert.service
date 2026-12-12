@@ -1,0 +1,42 @@
+# /etc/systemd/system/zapp-o2-alert.service: forwards the blind API's alert
+# line and counter rises to the owner's webhook. Started by
+# zapp-o2-alert.timer; see O2-RUNBOOK.md, step 5.
+
+[Unit]
+Description=Zapp O2 alert forwarding (journal to webhook)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+# Reads the journal, nothing else.
+SupplementaryGroups=systemd-journal
+EnvironmentFile=/etc/zapp-o2/alert.env
+ExecStart=/usr/bin/node /opt/zapp-o2/o2-alert.js
+StateDirectory=zapp-o2-alert
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=60
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadOnlyPaths=/opt/zapp-o2
+MemoryMax=256M

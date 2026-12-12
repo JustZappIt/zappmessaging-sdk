@@ -1,0 +1,30 @@
+# /etc/wireguard/wg0.conf on the relay box (mode 0600). The Pi dials in, so
+# the home router needs no open port. Pi side: server/push/deploy/wg0.pi.conf.example.
+# O2-RUNBOOK.md, step 3 (keys) and step 6. Lines marked OWNER need the
+# owner's values; CHANGE_ME must not survive:
+#   grep -n CHANGE_ME /etc/wireguard/wg0.conf   prints nothing
+#
+# Full tunnel: the Pi's outbound pushes (and its DNS) leave through this box,
+# so the push services and the resolver see this box's address, never the
+# home IP. Forwarding is on in /etc/sysctl.d/99-zapp-wg.conf
+# (net.ipv4.ip_forward=1); the rules below allow only the Pi's own address
+# out, and only answers back in.
+
+[Interface]
+Address = 10.66.0.1/24
+ListenPort = 51820
+# OWNER: generate on this box: umask 077; wg genkey | tee /etc/wireguard/relay.key | wg pubkey
+PrivateKey = CHANGE_ME_RELAY_WG_PRIVATE_KEY
+# OWNER: eth0 is Hetzner's public interface name; check with `ip route get 1.1.1.1`.
+PostUp = iptables -A FORWARD -i %i -s 10.66.0.2/32 -o eth0 -j ACCEPT
+PostUp = iptables -A FORWARD -i eth0 -o %i -d 10.66.0.2/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+PostUp = iptables -t nat -A POSTROUTING -s 10.66.0.2/32 -o eth0 -j MASQUERADE
+PostDown = iptables -D FORWARD -i %i -s 10.66.0.2/32 -o eth0 -j ACCEPT
+PostDown = iptables -D FORWARD -i eth0 -o %i -d 10.66.0.2/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+PostDown = iptables -t nat -D POSTROUTING -s 10.66.0.2/32 -o eth0 -j MASQUERADE
+
+[Peer]
+# The Orange Pi.
+# OWNER: the Pi's public key (wg pubkey < /etc/wireguard/pi.key, on the Pi).
+PublicKey = CHANGE_ME_PI_WG_PUBLIC_KEY
+AllowedIPs = 10.66.0.2/32

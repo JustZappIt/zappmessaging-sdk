@@ -1,0 +1,61 @@
+# /etc/caddy/Caddyfile on the relay box (Hetzner). O2-RUNBOOK.md, step 6.
+#
+# This Caddy needs the caddy-l4 plugin (layer4 below). Install the official
+# package, then `caddy add-package github.com/mholt/caddy-l4` and
+# `apt-mark hold caddy`, so an upgrade doesn't replace the build. Check this
+# file against the version you built (the P1 review asked for exactly this):
+#   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+#
+# Port 443 belongs to layer4:
+# - the push host's TLS goes to the Pi untouched, by SNI, through WireGuard.
+#   TLS ends on the Pi, so this box never sees push tokens or endpoints.
+# - everything else goes to Caddy's own HTTPS server on loopback 8443, with
+#   the client's address in a PROXY protocol header, so the relay sees each
+#   client's real address in X-Forwarded-For (its per-address caps need it).
+# Port 80 forwards the push host to the Pi, for its certificate (HTTP-01).
+#
+# No `log` directive anywhere: no access logs (plan i).
+{
+	https_port 8443
+	# No HTTP->HTTPS redirect server: only the push host is served on :80.
+	auto_https disable_redirects
+	servers 127.0.0.1:8443 {
+		listener_wrappers {
+			proxy_protocol {
+				timeout 5s
+				allow 127.0.0.1/32
+			}
+			tls
+		}
+	}
+	layer4 {
+		:443 {
+			# OWNER: the push host name (the same name as on the Pi).
+			@push tls sni push.CHANGE_ME.invalid
+			route @push {
+				proxy 10.66.0.2:443
+			}
+			route {
+				proxy {
+					proxy_protocol v2
+					upstream 127.0.0.1:8443
+				}
+			}
+		}
+	}
+}
+
+# OWNER: the relay's host name; its DNS A record points at this box.
+# chats-launch.json (zapp-web): "relay": "wss://<this host>"
+relay.CHANGE_ME.invalid {
+	bind 127.0.0.1
+	# The dht-relay (zapp-dht-relay.service): WebSocket on loopback. It trusts
+	# 127.0.0.1 (--trusted-proxy) and takes the client from X-Forwarded-For.
+	reverse_proxy 127.0.0.1:49443
+	header -Server
+}
+
+# OWNER: the push host name again. Only the Pi's ACME HTTP-01 challenge uses it.
+http://push.CHANGE_ME.invalid {
+	reverse_proxy 10.66.0.2:80
+}
