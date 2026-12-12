@@ -1,0 +1,15 @@
+# /etc/systemd/system/zapp-blind-peer-restart.timer: restarts the blind peer
+# on the 1st and the 15th of each month at a quiet hour, so a key left in the
+# MANIFEST goes within 17 days. A run missed while the VM was off happens at
+# boot.
+
+[Unit]
+Description=Restart the Zapp blind peer twice a month
+
+[Timer]
+OnCalendar=*-*-01,15 04:00:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+# /etc/systemd/system/zapp-blind-peer-restart.service: restarts the blind
+# peer, if it is running, so RocksDB writes a fresh MANIFEST and drops the SST
+# boundary keys of compacted-away files (server/README.md, "Deleted bytes
+# leave the disk"). Started by zapp-blind-peer-restart.timer; see
+# O2-RUNBOOK.md, step 4.
+
+[Unit]
+Description=Restart the Zapp blind peer (clears RocksDB MANIFEST leftovers)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart zapp-blind-peer.service
