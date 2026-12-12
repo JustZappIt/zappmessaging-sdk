@@ -53,7 +53,11 @@ class BlindPeerClient {
   }
 
   async hold (body) {
-    if (!this._stamp) return this._post(PATHS.HOLD, { ...body })
+    // A release (no tokens) is purged before the server looks at any proof
+    // of work (server/blind-api/holds.js), so it is never stamped: a stamp
+    // there is a unit's work for nothing, 16 times that after a raise
+    // (deleting a conversation, every photo's last hold).
+    if (!this._stamp || !(body.tokens && body.tokens.length)) return this._post(PATHS.HOLD, { ...body })
     const hold = { core: body.core, budget: body.budget, ts: body.ts }
     return this._bits.send(async (opts) => this._post(PATHS.HOLD, { ...body, pow: await this._stamp(hold, opts) }))
   }

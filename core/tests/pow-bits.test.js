@@ -102,6 +102,21 @@ test('hold: no loop: a second refusal is final, each hold stamps at most twice',
   assert.ok(holdsOf(bp, w.key).every(([status]) => status === 403))
 })
 
+test('hold: a release is never stamped, even at raised bits (the server purges it before any proof of work)', async t => {
+  const bp = await startRealBlindPeer(t, { api: { powBits: BASE + 2 } })
+  const { client, asked } = holdClient(bp)
+  const w = await writerCore(t, 1)
+  await client.hold(await signed(bp, w.core, { tokens: [token()], pow: false }))
+  assert.deepEqual(asked, [null, BASE + 2])
+  assert.ok(await bp.api.state.get('h', w.key))
+  const release = await signed(bp, w.core, { tokens: [], budget: 0, pow: false, seq: bp.clock.now() + 1 })
+  assert.deepEqual(await client.hold(release), { ok: true, purged: true })
+  assert.deepEqual(asked, [null, BASE + 2], 'no stamp for the release')
+  const sent = bp.requests.filter(r => r.route === HOLD && r.request && r.request.core === w.key)
+  assert.deepEqual(sent.map(r => [r.status, 'pow' in r.request]), [[403, true], [200, true], [200, false]])
+  assert.equal(await bp.api.state.get('h', w.key), null)
+})
+
 test('hold: a blind peer asking for fewer bits never lowers the client', async t => {
   const bits = new PowBits(18)
   const refusal = (powBits) => Object.assign(new Error('pow: too weak'), { status: 403, body: { error: 'pow: too weak', powBits } })
