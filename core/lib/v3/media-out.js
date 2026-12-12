@@ -80,11 +80,13 @@ class MediaUploads {
     const name = NAME_PREFIX + conversationId + '/' + b4a.toString(hcrypto.randomBytes(16), 'hex')
     const core = this.m.sync.store.get({ name, encryption: { key } })
     await core.ready()
-    await core.append(media.toBlocks(data))
-    const binding = media.signMediaBinding(this.m.identity, conversationId, id, core.keyPair)
+    // Zeros up to the size class, inside the core's encryption (media.js).
+    const stored = media.paddedSize(data.byteLength)
+    await core.append(media.toBlocks(media.pad(data)))
+    const binding = media.signMediaBinding(this.m.identity, conversationId, { id, size: data.byteLength, stored }, core.keyPair)
     const coreHex = b4a.toString(core.key, 'hex')
     if (binding.key !== coreHex) throw new Error('media: core is not a quorum-1 ed25519 core')
-    const descriptor = { v: media.VERSION, id, mime, size: data.byteLength, width, height, key: b4a.toString(key, 'hex'), core: binding }
+    const descriptor = { v: media.VERSION, id, mime, size: data.byteLength, stored, width, height, key: b4a.toString(key, 'hex'), core: binding }
     if (thumb !== undefined) descriptor.thumb = thumb
     media.validateDescriptor(descriptor)
 
@@ -100,6 +102,7 @@ class MediaUploads {
       id,
       mime,
       size: data.byteLength,
+      stored,
       width,
       height,
       blocks: core.length,

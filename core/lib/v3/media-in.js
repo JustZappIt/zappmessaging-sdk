@@ -16,11 +16,13 @@
  * 3. When no block arrives for DIRECT_MS (or nobody is connected), the blind
  *    peer, over a link with a fresh key: what the sender left there.
  * 4. As soon as the core's signed tree is known, its length and byte size
- *    must be exactly the descriptor's, or nothing is downloaded. So a
- *    member can't make us fetch more than the size it declared.
- * 5. Once every block is here, the bytes are checked against the mediaId,
- *    the size, the type and the dimensions. Only then is it 'ready'; a
- *    mismatch is 'failed' and its blocks are deleted.
+ *    must be exactly the descriptor's (`stored`, the padded size), or
+ *    nothing is downloaded. So a member can't make us fetch more than the
+ *    size it declared.
+ * 5. Once every block is here, the padding must be zeros; it is stripped,
+ *    and the real bytes are checked against the mediaId, the size, the type
+ *    and the dimensions. Only then is it 'ready'; a mismatch is 'failed'
+ *    and its blocks are deleted.
  * 6. If the blind peer served it, or the descriptor says it was held, it is
  *    acked through the ack queue, so the blind peer can clear it.
  *
@@ -100,9 +102,10 @@ class MediaDownloads {
       id: d.id,
       mime: d.mime,
       size: d.size,
+      stored: d.stored,
       width: d.width,
       height: d.height,
-      blocks: media.blockCount(d.size),
+      blocks: media.blockCount(d.stored),
       key: d.key,
       held: !!d.held,
       ts: Number.isSafeInteger(ts) && ts >= 0 ? Math.min(ts, now) : now,
@@ -221,7 +224,8 @@ class MediaDownloads {
 
   async _download (rec) {
     if (!rec.reserved) {
-      if (!await this.M.reserve(rec.conv, rec.from, { bytes: rec.size, force: rec.forced })) {
+      // The padded size: what this device downloads and stores (manager's Budget).
+      if (!await this.M.reserve(rec.conv, rec.from, { bytes: rec.stored, force: rec.forced })) {
         rec.state = 'over-budget'
         await this.M.records.put(rec)
         this.M.changed(rec)
@@ -301,7 +305,7 @@ class MediaDownloads {
       if (!M.allowed()) return 'stopped'
       if (core.length > 0 && !range) {
         // The signed tree came first: it must be the descriptor's, exactly.
-        if (core.length !== rec.blocks || core.byteLength !== rec.size) return 'mismatch'
+        if (core.length !== rec.blocks || core.byteLength !== rec.stored) return 'mismatch'
         range = core.download({ start: 0, end: rec.blocks })
       }
       if (core.contiguousLength >= rec.blocks) return 'complete'

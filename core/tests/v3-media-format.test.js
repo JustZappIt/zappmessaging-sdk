@@ -21,15 +21,16 @@ const hex = (b) => b4a.toString(b, 'hex')
 function descriptor (overrides = {}, { writer = alice, conv = CONV, coreKeyPair = crypto.keyPair() } = {}) {
   const bytes = fx.jpeg(800, 600, 5000)
   const id = media.mediaIdOf(bytes)
+  const sizes = { size: bytes.byteLength, stored: media.paddedSize(bytes.byteLength) }
   return {
-    v: 1,
+    v: 2,
     id,
     mime: 'image/jpeg',
-    size: bytes.byteLength,
+    ...sizes,
     width: 800,
     height: 600,
     key: hex(crypto.randomBytes(32)),
-    core: media.signMediaBinding(writer, conv, id, coreKeyPair),
+    core: media.signMediaBinding(writer, conv, { id, ...sizes }, coreKeyPair),
     ...overrides
   }
 }
@@ -45,6 +46,38 @@ test('blocks: 64 KiB each; the size limit keeps a photo inside one 1 MiB hold un
   assert.deepEqual(blocks.map(b => b.byteLength), [media.BLOCK_SIZE, media.BLOCK_SIZE, 1])
   assert.equal(media.blockCount(bytes.byteLength), 3)
   assert.ok(media.MAX_BYTES + media.MAX_BLOCKS * 8 <= 1024 * 1024)
+})
+
+test('padding: stored sizes fall only on 64 KiB steps (or the 1020 KiB cap): 16 classes, one hold unit', () => {
+  const KiB = 1024
+  const classes = new Set()
+  for (let size = 1; size <= media.MAX_BYTES; size += 997) classes.add(media.paddedSize(size))
+  classes.add(media.paddedSize(media.MAX_BYTES))
+  const expected = []
+  for (let n = 1; n <= 15; n++) expected.push(n * 64 * KiB)
+  expected.push(media.MAX_BYTES)
+  assert.deepEqual([...classes].sort((a, b) => a - b), expected)
+  assert.equal(media.PAD_STEP, media.BLOCK_SIZE, 'a step is one block: the block count is all a class shows')
+  assert.deepEqual([1, 64 * KiB, 64 * KiB + 1, 960 * KiB, 960 * KiB + 1, media.MAX_BYTES].map(media.paddedSize),
+    [64 * KiB, 64 * KiB, 128 * KiB, 960 * KiB, media.MAX_BYTES, media.MAX_BYTES])
+  for (const size of expected) assert.ok(size + media.blockCount(size) * 8 <= 1024 * 1024, 'every class fits one 1 MiB unit')
+
+  // Zeros after the real bytes, stripped back exactly; anything else in the padding is refused.
+  const real = crypto.randomBytes(100 * KiB + 3)
+  real[real.byteLength - 1] = 0xff // so cutting it off leaves a non-zero byte in the padding
+  const padded = media.pad(real)
+  assert.equal(padded.byteLength, 128 * KiB)
+  assert.ok(padded.subarray(real.byteLength).every(b => b === 0))
+  assert.ok(b4a.equals(media.unpad(padded, real.byteLength), real))
+  const dirty = b4a.from(padded)
+  dirty[padded.byteLength - 1] = 1
+  for (const [stored, size, what] of [[dirty, real.byteLength, 'non-zero padding'], [padded, padded.byteLength + 1, 'size past the stored bytes'], [padded, 0, 'no bytes']]) {
+    assert.throws(() => media.unpad(stored, size), (err) => err.code === 'MEDIA_INVALID', what)
+  }
+  // A size that cuts into the real bytes leaves non-zero bytes in the padding.
+  // (One that keeps a zero of the padding passes here; the mediaId check
+  // after it catches that, and the binding signs the size besides.)
+  assert.throws(() => media.unpad(padded, real.byteLength - 1), (err) => err.code === 'MEDIA_INVALID')
 })
 
 test('image headers: JPEG, PNG and WebP (lossy, lossless, extended) give their type and size', () => {
@@ -96,7 +129,13 @@ test('descriptor: a valid one is normalized; unknown fields are dropped', () => 
 test('descriptor: every field is checked', () => {
   const d = descriptor()
   const refuse = (over, what) => assert.throws(() => media.validateDescriptor({ ...d, ...over }), (err) => err.code === 'MEDIA_INVALID', what)
-  refuse({ v: 2 }, 'version')
+  refuse({ v: 1 }, 'version: descriptors before padding are refused')
+  refuse({ v: 3 }, 'version')
+  refuse({ stored: undefined }, 'no stored size')
+  refuse({ stored: d.size }, 'unpadded')
+  refuse({ stored: d.stored + media.PAD_STEP }, 'a larger class than the size\'s')
+  refuse({ stored: d.stored - 1 }, 'off a step')
+  refuse({ size: d.size + media.PAD_STEP }, 'a size in another class than stored')
   refuse({ id: 'zz' }, 'id')
   refuse({ id: d.id.toUpperCase() }, 'id in upper case')
   refuse({ mime: 'image/svg+xml' }, 'SVG mime')
@@ -113,7 +152,7 @@ test('descriptor: every field is checked', () => {
   assert.throws(() => media.validateDescriptor([d]), /bad descriptor/)
 })
 
-test('descriptor binding: the media core is the writer\'s, for this conversation and this mediaId only', () => {
+test('descriptor binding: the media core is the writer\'s, for this conversation, this mediaId and these sizes only', () => {
   const coreKeyPair = crypto.keyPair()
   const d = descriptor({}, { coreKeyPair })
   assert.ok(media.verifyDescriptor(d, hex(alice.publicKey), CONV))
@@ -121,12 +160,17 @@ test('descriptor binding: the media core is the writer\'s, for this conversation
   refuse(d, hex(bob.publicKey), CONV, 'claimed by another member')
   refuse(d, hex(alice.publicKey), 'dm_' + 'cd'.repeat(16), 'replayed into another conversation')
   refuse({ ...d, id: media.mediaIdOf(fx.jpeg()) }, hex(alice.publicKey), CONV, 'another mediaId')
+  // The sizes are signed: a size moved within its class (where the padding starts) fails the binding.
+  assert.equal(media.paddedSize(d.size + 1), d.stored)
+  refuse({ ...d, size: d.size + 1 }, hex(alice.publicKey), CONV, 'a tampered padding length')
+  refuse({ ...d, size: d.size - 1 }, hex(alice.publicKey), CONV, 'a tampered padding length')
   // A media binding is never a writer-core binding, and the other way round.
   const ctx = crypto.randomBytes(32)
   const writerBinding = signCoreBinding(alice, ctx, coreKeyPair)
   refuse({ ...d, core: writerBinding }, hex(alice.publicKey), CONV, 'a writer core binding as a media binding')
   assert.ok(!verifyCoreBinding(d.core, hex(alice.publicKey), ctx))
-  assert.ok(!verifyCoreBinding(d.core, hex(alice.publicKey), media.mediaContext(CONV, media.mediaIdOf(fx.jpeg()))))
+  assert.ok(!verifyCoreBinding(d.core, hex(alice.publicKey), media.mediaContext(CONV, { ...d, id: media.mediaIdOf(fx.jpeg()) })))
+  assert.ok(verifyCoreBinding(d.core, hex(alice.publicKey), media.mediaContext(CONV, d)))
 })
 
 test('descriptorOf: only an object in body.media', () => {

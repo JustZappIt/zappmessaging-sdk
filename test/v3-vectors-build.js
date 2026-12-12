@@ -43,7 +43,7 @@ const INPUTS = Object.freeze({
   rekeyGroupId: hex(fill(32, 0x0b)),
   link: { secret: hex(fill(32, 0x21)), rendezvousSeed: hex(fill(32, 0x22)), nonce: hex(fill(16, 0x23)), expiresAt: 1797422400000, name: 'Vectors', joinerName: 'bob_v3', rename: 'renamed' },
   // A 3 × 2 baseline JPEG's header (SOI, SOF0, EOI): media.js reads headers only.
-  media: { bytes: 'ffd8ffc00011080002000303012200021101031101ffd9', key: hex(fill(32, 0x31)), coreSeed: hex(fill(32, 0x32)) }
+  media: { bytes: 'ffd8ffc00011080002000303012200021101031101ffd9', key: hex(fill(32, 0x31)), coreSeed: hex(fill(32, 0x32)), padSizes: [1, 65536, 65537, 983040, 983041, 1044480] }
 })
 
 function identities () {
@@ -123,15 +123,17 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
   const photo = b4a.from(M.bytes, 'hex')
   const mediaId = media.mediaIdOf(photo)
   const dmConv = directConversationId(aliceHex, bobHex)
+  // v2: the core holds the bytes zero-padded to the size class; the binding signs both sizes.
+  const sizes = { size: photo.byteLength, stored: media.paddedSize(photo.byteLength) }
   const descriptor = media.validateDescriptor({
     v: media.VERSION,
     id: mediaId,
     mime: 'image/jpeg',
-    size: photo.byteLength,
+    ...sizes,
     width: 3,
     height: 2,
     key: M.key,
-    core: media.signMediaBinding(alice, dmConv, mediaId, crypto.keyPair(b4a.from(M.coreSeed, 'hex')))
+    core: media.signMediaBinding(alice, dmConv, { id: mediaId, ...sizes }, crypto.keyPair(b4a.from(M.coreSeed, 'hex')))
   })
   // Its v2 hold (kind media, one unit), listing Bob's token for the media core.
   const mediaCoreKey = b4a.from(descriptor.core.key, 'hex')
@@ -228,8 +230,11 @@ function buildVectors ({ fresh = false, existing = null } = {}) {
     },
     media: {
       conv: dmConv,
-      context: hex(media.mediaContext(dmConv, mediaId)),
+      context: hex(media.mediaContext(dmConv, { id: mediaId, ...sizes })),
       descriptor,
+      // The stored bytes' hash (zeros after the photo), and the classes at their edges.
+      storedHash: media.mediaIdOf(media.pad(photo)),
+      padding: { sizes: M.padSizes, stored: M.padSizes.map(media.paddedSize) },
       hold: {
         signedBytes: hex(hold.holdBytes({ coreKey: mediaCoreKey, ...mediaHoldInput, kind: 'media' })),
         body: mediaHold

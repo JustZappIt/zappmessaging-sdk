@@ -118,6 +118,68 @@ test('tampered bytes: a core whose bytes are not the mediaId\'s is never shown, 
   assert.equal(await stored(b.store, descriptor.core.key), false, 'its blocks were deleted')
 })
 
+test('padding: the media core shows only a size class; the receiver gets the exact bytes; the budget counts the padded bytes', async t => {
+  const { a, b, conv } = await setup(t)
+  const bIn = inbox(b.messenger)
+  const { bytes, meta } = JPEG(200 * 1000 + 7)
+  const sent = await a.messenger.media.send(conv, bytes, meta)
+  const own = a.messenger.media.out.cores.get(sent.ref)
+  assert.equal(own.byteLength, 4 * 64 * 1024, 'zeros up to the next 64 KiB')
+  assert.equal(own.length, 4)
+
+  await until(() => bIn.some(m => m.body.media), { what: 'descriptor' })
+  const msg = bIn.find(m => m.body.media)
+  assert.deepEqual([msg.body.media.v, msg.body.media.size, msg.body.media.stored], [2, bytes.byteLength, 4 * 64 * 1024])
+  await untilState(b, conv, refOf(msg), 'ready')
+  const got = await b.messenger.media.fetch(conv, refOf(msg))
+  assert.ok(b4a.equals(got.bytes, bytes), 'the padding is stripped')
+  assert.equal(got.mediaId, media.mediaIdOf(got.bytes))
+  const status = await statusOf(b, conv, refOf(msg))
+  assert.deepEqual([status.size, status.done, status.total], [bytes.byteLength, 4, 4])
+  assert.equal((await b.kv.get('v3/media-spent/' + conv))[a.hex].bytes, 4 * 64 * 1024, 'charged what was downloaded')
+  // a's own copy reads back stripped too (once a has closed it after delivery).
+  await untilState(a, conv, sent.ref, 'delivered')
+  await until(() => !a.messenger.media.out.cores.has(sent.ref), { what: 'closed' })
+  assert.ok(b4a.equals((await a.messenger.media.fetch(conv, sent.ref)).bytes, bytes))
+})
+
+test('tampered padding: bytes in the padding, or a signed size that moves where it starts, never reach the page', async t => {
+  const { a, b, conv } = await setup(t)
+  const bIn = inbox(b.messenger)
+  const bytes = fx.jpeg(640, 480, 150 * 1000)
+  // Something other than zeros after the real bytes (a covert channel, say).
+  const dirty = await forged(a, conv, bytes, {}, {
+    padding: real => {
+      const out = media.pad(real)
+      out[out.byteLength - 1] = 1
+      return out
+    }
+  })
+  t.after(() => dirty.core.close())
+  // The sender signed a size one byte past the real bytes: a zero of the padding would be kept.
+  const longer = await forged(a, conv, bytes, { size: bytes.byteLength + 1 })
+  t.after(() => longer.core.close())
+  await a.messenger.send(conv, { media: dirty.descriptor })
+  await a.messenger.send(conv, { media: longer.descriptor })
+  await until(() => bIn.filter(m => m.body.media).length === 2, { what: 'descriptors' })
+  for (const msg of bIn.filter(m => m.body.media)) {
+    const ref = refOf(msg)
+    await untilState(b, conv, ref, 'failed')
+    assert.equal((await statusOf(b, conv, ref)).reason, 'mismatch')
+    await assert.rejects(b.messenger.media.fetch(conv, ref), (err) => err.code === 'MEDIA_NOT_READY')
+    assert.equal(await stored(b.store, msg.body.media.core.key), false, 'its blocks were deleted')
+  }
+
+  // Changed after signing: the binding covers both sizes, so it is invalid before anything is fetched.
+  const fair = await forged(a, conv, bytes, {}, { serve: false })
+  t.after(() => fair.core.close())
+  for (const over of [{ size: bytes.byteLength - 1 }, { stored: fair.descriptor.stored + media.PAD_STEP }, { v: 1 }]) {
+    const ref = { from: a.hex, ts: Date.now(), media: { ...fair.descriptor, ...over } }
+    assert.equal((await statusOf(b, conv, ref)).state, 'invalid', JSON.stringify(over))
+  }
+  assert.equal(b.messenger.media.records.get(fair.descriptor.core.key), null)
+})
+
 test('tampered descriptors: a wrong size fetches nothing; a forged binding or a text core is refused', async t => {
   const { a, b, conv } = await setup(t)
   const bIn = inbox(b.messenger)
@@ -146,7 +208,7 @@ test('tampered descriptors: a wrong size fetches nothing; a forged binding or a 
   const writer = a.messenger.sync.writer(a.messenger.conversation(conv))
   const id = media.mediaIdOf(bytes)
   const textCore = {
-    ...small.descriptor, id, size: bytes.byteLength, core: media.signMediaBinding(a.identity, conv, id, writer.core.keyPair)
+    ...small.descriptor, id, size: bytes.byteLength, stored: media.paddedSize(bytes.byteLength), core: media.signMediaBinding(a.identity, conv, { id, size: bytes.byteLength, stored: media.paddedSize(bytes.byteLength) }, writer.core.keyPair)
   }
   await a.messenger.send(conv, { media: textCore })
   await until(() => mediaEvents.some(e => e.state === 'invalid' && e.ref === writer.key), { what: 'refused' })
