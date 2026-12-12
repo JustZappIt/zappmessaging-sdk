@@ -43,7 +43,8 @@
  * readable: they are on this device.
  *
  * Budget: per member per conversation per BUDGET_WINDOW_MS, at most
- * BYTE_BUDGET downloaded (apart from core-sync.js's text budget) and
+ * BYTE_BUDGET downloaded (padded bytes, `stored`: what is fetched and kept;
+ * apart from core-sync.js's text budget) and
  * MAX_PHOTOS descriptors tracked (each is a record, a download try and
  * retries here, for a few hundred bytes of the sender's text). Past either,
  * photos wait as 'over-budget' (reason 'count': no record is kept) until
@@ -397,7 +398,7 @@ class MediaManager {
     return settleCore(shared)
   }
 
-  /** The bytes of a media core, checked against its record. Throws MEDIA_NOT_READY or MEDIA_INVALID. */
+  /** A media core's real bytes: stored length, zero padding stripped, then the mediaId. Throws MEDIA_NOT_READY or MEDIA_INVALID. */
   async readVerified (core, rec) {
     if (core.length < rec.blocks) throw media.mediaError('MEDIA_NOT_READY', 'media: not downloaded')
     const parts = []
@@ -406,10 +407,9 @@ class MediaManager {
       if (!block) throw media.mediaError('MEDIA_NOT_READY', 'media: not downloaded')
       parts.push(block)
     }
-    const bytes = b4a.concat(parts)
-    if (bytes.byteLength !== rec.size || media.mediaIdOf(bytes) !== rec.id) {
-      throw media.mediaError('MEDIA_INVALID', 'media: the bytes do not match the mediaId')
-    }
+    const stored = b4a.concat(parts)
+    const bytes = stored.byteLength === rec.stored ? media.unpad(stored, rec.size) : null
+    if (!bytes || media.mediaIdOf(bytes) !== rec.id) throw media.mediaError('MEDIA_INVALID', 'media: the bytes do not match the mediaId')
     media.checkImage(bytes, { mime: rec.mime, width: rec.width, height: rec.height })
     return bytes
   }

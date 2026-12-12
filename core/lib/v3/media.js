@@ -8,8 +8,9 @@
  * budget, hold.js's per-core budget and its proof of work), and one photo
  * would cost what thousands of messages do. The media core:
  *
- * - holds the image's bytes in BLOCK_SIZE blocks, nothing else, and is never
- *   appended to again;
+ * - holds the image's bytes, padded with zeros up to a size class
+ *   (paddedSize), in BLOCK_SIZE blocks, nothing else, and is never appended
+ *   to again;
  * - is encrypted with a random key of its own, which travels only inside the
  *   descriptor, so only someone who can read the conversation can read it;
  * - is quorum-1 with a single ed25519 signer, like a writer core, so the
@@ -20,10 +21,11 @@
  * sender's text core:
  *
  *   media = {
- *     v: 1,
- *     id:     hex(BLAKE2b-256(bytes))          the mediaId
+ *     v: 2,
+ *     id:     hex(BLAKE2b-256(bytes))          the mediaId, over the real bytes
  *     mime:   'image/jpeg' | 'image/png' | 'image/webp'
- *     size:   bytes, 1..MAX_BYTES
+ *     size:   real bytes, 1..MAX_BYTES
+ *     stored: bytes in the media core, paddedSize(size) exactly
  *     width, height                            as in the image's own header
  *     key:    hex(32 bytes)                    the media core's encryption key
  *     core:   binding                          records.js signCoreBinding over mediaContext()
@@ -32,16 +34,36 @@
  *   }
  *
  * The binding is signed over a context of its own (mediaContext: the
- * conversation id and the mediaId under a media label), so a media core's
- * binding can never pass as a writer core's (records.js signs those over the
- * conversation's ctx), and it says the media core is the sender's.
+ * conversation id, the mediaId, `size` and `stored`, under a media label),
+ * so a media core's binding can never pass as a writer core's (records.js
+ * signs those over the conversation's ctx), it says the media core is the
+ * sender's, and it fixes where the padding starts.
+ *
+ * Padding (owner decision 2026-12-12): the blind peer, and anyone who
+ * replicates the core, sees its byte length, so an exact size would
+ * fingerprint the photo. The core holds the real bytes followed by zeros up
+ * to the next PAD_STEP (64 KiB, one block), capped at MAX_BYTES, so it shows
+ * only one of 16 size classes: its block count, which it shows anyway.
+ * Hypercore encrypts every block with the media key (a stream cipher, nonce
+ * per block), so the zeros look like any other ciphertext. Finer steps would
+ * hide nothing more than the block count already shows; coarser ones (powers
+ * of two) would hide at most 2 more bits, for up to twice the bytes on every
+ * upload, download, hold and member budget. 64 KiB costs at most 64 KiB a
+ * photo, 32 KiB on average (5 to 10% of a typical 300 to 600 KB photo), and
+ * the largest class still fits the one 1 MiB hold unit. The receiver checks that the padding is
+ * exactly zeros, strips it, and only then hashes the real bytes.
+ *
+ * Descriptors before padding (v: 1) are refused as invalid, and photos a
+ * device kept from before are not migrated: chats were behind a flag with no
+ * production users, so no compatibility path is kept.
  *
  * The receiver checks the descriptor before downloading anything, the
- * core's length and byte size from its signed tree before any block, and the
- * bytes against `id`, `size`, `mime`, `width` and `height` before anything is
- * handed to the app (media-in.js). Only JPEG, PNG and WebP pass, still
- * images only, at most MAX_SIDE pixels a side and MAX_PIXELS in all, so the
- * app can decode what it gets without a decompression bomb.
+ * core's length and byte size (`stored`) from its signed tree before any
+ * block, and the bytes against `id`, `size`, `mime`, `width` and `height`
+ * before anything is handed to the app (media-in.js). Only JPEG, PNG and
+ * WebP pass, still images only, at most MAX_SIDE pixels a side and
+ * MAX_PIXELS in all, so the app can decode what it gets without a
+ * decompression bomb.
  */
 
 const b4a = require('b4a')
@@ -49,18 +71,20 @@ const sodium = require('sodium-universal')
 const { hash, toKey } = require('./kdf')
 const { signCoreBinding, verifyCoreBinding, normalizeBinding } = require('./records')
 
-const VERSION = 1
+const VERSION = 2
 const BLOCK_SIZE = 64 * 1024
 // One 1 MiB hold unit (hold.js BUDGET_UNIT), with room for Hypercore's
 // 8 bytes of padding per block if the blind peer counts them.
 const MAX_BYTES = 1020 * 1024
+// Stored sizes are multiples of this (one block), or MAX_BYTES: 16 classes.
+const PAD_STEP = BLOCK_SIZE
 const MAX_BLOCKS = Math.ceil(MAX_BYTES / BLOCK_SIZE)
 const MAX_SIDE = 8192
 const MAX_PIXELS = 24 * 1000 * 1000
 const THUMB_MAX_BYTES = 3 * 1024
 const THUMB_MAX_SIDE = 64
 const MIMES = Object.freeze(['image/jpeg', 'image/png', 'image/webp'])
-const CONTEXT_LABEL = 'zapp-media:v1'
+const CONTEXT_LABEL = 'zapp-media:v2'
 const HEX32 = /^[0-9a-f]{64}$/
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
@@ -81,6 +105,39 @@ function blockCount (size) {
   return Math.ceil(size / BLOCK_SIZE)
 }
 
+/** The bytes a photo of `size` real bytes takes in its media core: the next PAD_STEP, at most MAX_BYTES. */
+function paddedSize (size) {
+  return Math.min(Math.ceil(size / PAD_STEP) * PAD_STEP, MAX_BYTES)
+}
+
+/** The real bytes followed by zeros up to paddedSize. */
+function pad (bytes) {
+  const out = b4a.alloc(paddedSize(bytes.byteLength))
+  out.set(bytes, 0)
+  return out
+}
+
+/**
+ * The real bytes of a media core's `stored` bytes: the first `size`, once
+ * the rest is checked to be zeros. Throws MEDIA_INVALID.
+ */
+function unpad (stored, size) {
+  if (!Number.isSafeInteger(size) || size < 1 || size > stored.byteLength) throw mediaError('MEDIA_INVALID', 'media: bad padding')
+  for (let i = size; i < stored.byteLength; i++) {
+    if (stored[i] !== 0) throw mediaError('MEDIA_INVALID', 'media: bad padding')
+  }
+  return stored.subarray(0, size)
+}
+
+function uint32 (n) {
+  const out = b4a.alloc(4)
+  out[0] = (n >>> 24) & 0xff
+  out[1] = (n >>> 16) & 0xff
+  out[2] = (n >>> 8) & 0xff
+  out[3] = n & 0xff
+  return out
+}
+
 /** The bytes cut into BLOCK_SIZE blocks. */
 function toBlocks (bytes) {
   const blocks = []
@@ -88,18 +145,25 @@ function toBlocks (bytes) {
   return blocks
 }
 
-/** The context a media binding signs over: the conversation and the mediaId. */
-function mediaContext (conversationId, mediaId) {
-  return hash([CONTEXT_LABEL, b4a.from(String(conversationId)), toKey(mediaId, 'media id')])
+/**
+ * The context a media binding signs over: the conversation, the mediaId,
+ * and the real and stored sizes (so the padding's length is signed too).
+ */
+function mediaContext (conversationId, { id, size, stored }) {
+  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_BYTES || !Number.isSafeInteger(stored) || stored < 0 || stored > MAX_BYTES) {
+    throw mediaError('MEDIA_INVALID', 'media: bad size')
+  }
+  return hash([CONTEXT_LABEL, b4a.from(String(conversationId)), toKey(id, 'media id'), uint32(size), uint32(stored)])
 }
 
-function signMediaBinding (identity, conversationId, mediaId, coreKeyPair) {
-  return signCoreBinding(identity, mediaContext(conversationId, mediaId), coreKeyPair)
+/** `media`: { id, size, stored } of the descriptor being signed. */
+function signMediaBinding (identity, conversationId, media, coreKeyPair) {
+  return signCoreBinding(identity, mediaContext(conversationId, media), coreKeyPair)
 }
 
-function verifyMediaBinding (binding, writer, conversationId, mediaId) {
+function verifyMediaBinding (binding, writer, conversationId, media) {
   try {
-    return verifyCoreBinding(binding, writer, mediaContext(conversationId, mediaId))
+    return verifyCoreBinding(binding, writer, mediaContext(conversationId, media))
   } catch (_) {
     return false
   }
@@ -228,11 +292,12 @@ function validateDescriptor (media) {
   if (typeof media.id !== 'string' || !HEX32.test(media.id)) throw bad('id')
   if (!MIMES.includes(media.mime)) throw bad('mime')
   if (!Number.isSafeInteger(media.size) || media.size < 1 || media.size > MAX_BYTES) throw bad('size')
+  if (media.stored !== paddedSize(media.size)) throw bad('stored')
   if (!dimensionsOk(media.width, media.height)) throw bad('dimensions')
   if (typeof media.key !== 'string' || !HEX32.test(media.key)) throw bad('key')
   const core = normalizeBinding(media.core)
   if (!core) throw bad('core')
-  const out = { v: VERSION, id: media.id, mime: media.mime, size: media.size, width: media.width, height: media.height, key: media.key, core }
+  const out = { v: VERSION, id: media.id, mime: media.mime, size: media.size, stored: media.stored, width: media.width, height: media.height, key: media.key, core }
   if (media.thumb !== undefined) {
     thumbBytes(media.thumb)
     out.thumb = media.thumb
@@ -241,10 +306,10 @@ function validateDescriptor (media) {
   return out
 }
 
-/** validateDescriptor, plus: the media core is `writer`'s, in this conversation, for this mediaId. */
+/** validateDescriptor, plus: the media core is `writer`'s, in this conversation, for this mediaId and these sizes. */
 function verifyDescriptor (media, writer, conversationId) {
   const d = validateDescriptor(media)
-  if (!verifyMediaBinding(d.core, writer, conversationId, d.id)) {
+  if (!verifyMediaBinding(d.core, writer, conversationId, d)) {
     throw mediaError('MEDIA_INVALID', 'media: the descriptor\'s core is not the sender\'s')
   }
   return d
@@ -260,6 +325,7 @@ module.exports = {
   BLOCK_SIZE,
   MAX_BYTES,
   MAX_BLOCKS,
+  PAD_STEP,
   MAX_SIDE,
   MAX_PIXELS,
   THUMB_MAX_BYTES,
@@ -268,6 +334,9 @@ module.exports = {
   mediaError,
   mediaIdOf,
   blockCount,
+  paddedSize,
+  pad,
+  unpad,
   toBlocks,
   mediaContext,
   signMediaBinding,

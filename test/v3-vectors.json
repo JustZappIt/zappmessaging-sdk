@@ -39,7 +39,15 @@
     "media": {
       "bytes": "ffd8ffc00011080002000303012200021101031101ffd9",
       "key": "3131313131313131313131313131313131313131313131313131313131313131",
-      "coreSeed": "3232323232323232323232323232323232323232323232323232323232323232"
+      "coreSeed": "3232323232323232323232323232323232323232323232323232323232323232",
+      "padSizes": [
+        1,
+        65536,
+        65537,
+        983040,
+        983041,
+        1044480
+      ]
     }
   },
   "identities": {
@@ -215,20 +223,57 @@
   },
   "media": {
     "conv": "dm_b155bd1621a58d1f537b9a4871569b45",
-    "context": "d802218ec48cb187787859f89710f615cfc14fc14dec820c46a7a52ea99e56ed",
+    "context": "743c13fde6ca418beec9e1a7ef63134fd6d8d0180aab906cf94fe4f256839a04",
     "descriptor": {
-      "v": 1,
+      "v": 2,
       "id": "e827d54dd7fe83331545a814e5886e6f8043f555fca698b2ce1dff469c77e3b0",
       "mime": "image/jpeg",
       "size": 23,
+      "stored": 65536,
       "width": 3,
       "height": 2,
       "key": "3131313131313131313131313131313131313131313131313131313131313131",
       "core": {
         "key": "3d08ed4b763e7e7338f749e91090bb1c443fb6b15d50dc61c2404c7160597ed4",
-        "sig": "ce2ad1cf7f18cb3320f78e36d806d701aa77d6c06deb60a53d96f7a94f6b82a3011738d1e48e2ce329a528685305877c6e9cd5ba82b642a33b5004a4526f650b",
+        "sig": "a7e83e839ceabe83a2a77d0fc48f9db4b67e8ac5b6b1073648f270bb3afdc66c0d83bd260946bfd4d7fa518860e4b08424488e8d3fd8b16598027f3ab71bf10d",
         "signer": "5e212c0980e4b39fc09721134aa02109374edfd260c0d3d03cb501c8d65457a9",
-        "proof": "7e3377fced5a62f7668b80f48483ca5c30c5b74cdedcd6ccf587c84c76bd4322f78587518eca476eab7449f3025dd233569193039e345c4a47a1e86b1b8ada07"
+        "proof": "2afe3562c3d1d4b4fa378498caaf696f4ae68636b95a9f5655f1f58b90245dbed62b9c26f01591848ae753d361281f49ec898ef944963aea1d482e5f41d22008"
+      }
+    },
+    "storedHash": "1bac9676712c16343157cc995ec378f837a557f103a232c7a6f005912c442a32",
+    "padding": {
+      "sizes": [
+        1,
+        65536,
+        65537,
+        983040,
+        983041,
+        1044480
+      ],
+      "stored": [
+        65536,
+        65536,
+        131072,
+        983040,
+        1044480,
+        1044480
+      ]
+    },
+    "hold": {
+      "signedBytes": "7a6170702d686f6c643a7632013d08ed4b763e7e7338f749e91090bb1c443fb6b15d50dc61c2404c7160597ed4000001a25aacbe01000001a25aacbe0000000000000000000000000000100000000000012ba16f2e04b16c88c05610598a10d495dba8b89b54eb118bbb298e7bb6b5e73b",
+      "body": {
+        "v": 2,
+        "kind": "media",
+        "manifest": "AQAAAQEAQUTupTHkg9VODBT0ymjgZE81U0P/b8sPAFIA4SzXR8teISwJgOSzn8CXIRNKoCEJN07f0mDA09A8tQHI1lRXqQ==",
+        "core": "3d08ed4b763e7e7338f749e91090bb1c443fb6b15d50dc61c2404c7160597ed4",
+        "seq": 1796817600001,
+        "ts": 1796817600000,
+        "start": 0,
+        "budget": 1048576,
+        "tokens": [
+          "2ba16f2e04b16c88c05610598a10d495dba8b89b54eb118bbb298e7bb6b5e73b"
+        ],
+        "sig": "39a0536da4cf56abb3da5700e5e3f6f2a04d3b7b3e6bad83e10f3c9717a4a1984e6eb03d7815a1edfe950778e4646ce42dd28d913684f38d849f7ff67b9c860b"
       }
     }
   },

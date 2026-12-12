@@ -113,3 +113,36 @@ test('the media vector verifies: the bytes are its mediaId, and the binding is A
   assert.throws(() => media.verifyDescriptor(v.descriptor, vectors.identities.alice, vectors.kdf.groupConversationId), (err) => err.code === 'MEDIA_INVALID')
 })
 
+test('the media padding vectors: v2 descriptor, size classes, and the stored bytes strip back to the photo', () => {
+  const media = require('../lib/v3/media')
+  const v = vectors.media
+  const photo = b4a.from(vectors.inputs.media.bytes, 'hex')
+  assert.deepEqual([v.descriptor.v, v.descriptor.size, v.descriptor.stored], [2, photo.byteLength, 64 * 1024])
+  assert.deepEqual(v.padding.sizes.map(media.paddedSize), v.padding.stored)
+  for (const stored of v.padding.stored) assert.ok(stored % (64 * 1024) === 0 || stored === media.MAX_BYTES, 'on a step, or the cap')
+  // The core's bytes: the photo, then zeros to `stored`; the mediaId is over the photo alone.
+  const stored = b4a.concat([photo, b4a.alloc(v.descriptor.stored - photo.byteLength)])
+  assert.equal(media.mediaIdOf(stored), v.storedHash)
+  assert.notEqual(v.storedHash, v.descriptor.id)
+  assert.equal(media.mediaIdOf(media.unpad(stored, v.descriptor.size)), v.descriptor.id)
+  // The context signs both sizes: the vector's, and no other.
+  assert.equal(b4a.toString(media.mediaContext(v.conv, v.descriptor), 'hex'), v.context)
+  assert.ok(records.verifyCoreBinding(v.descriptor.core, vectors.identities.alice, b4a.from(v.context, 'hex')))
+  for (const over of [{ size: v.descriptor.size + 1 }, { stored: v.descriptor.stored + 64 * 1024 }, { v: 1 }]) {
+    assert.throws(() => media.verifyDescriptor({ ...v.descriptor, ...over }, vectors.identities.alice, v.conv), (err) => err.code === 'MEDIA_INVALID', JSON.stringify(over))
+  }
+})
+
+
+test('the media hold vector: v2, kind media, one unit, listing Bob\'s token for the media core', () => {
+  const { bob } = identities()
+  const v = vectors.media.hold
+  const parsed = hold.verifyHold(v.body, { now: vectors.inputs.now })
+  assert.equal(parsed.kind, 'media')
+  assert.equal(parsed.core, vectors.media.descriptor.core.key)
+  assert.equal(parsed.budget, hold.BUDGET_UNIT)
+  const token = ackToken(bob, vectors.identities.alice, b4a.from(parsed.core, 'hex'))
+  assert.deepEqual(parsed.tokens, [b4a.toString(tokenHash(token), 'hex')])
+  assert.ok(v.signedBytes.startsWith(b4a.toString(b4a.from('zapp-hold:v2'), 'hex') + '01'), 'the v2 prefix, then kind 1 (media)')
+  assert.throws(() => hold.verifyHold({ ...v.body, kind: 'text' }, { now: vectors.inputs.now }), /signature/)
+})

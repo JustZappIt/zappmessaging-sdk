@@ -15,6 +15,12 @@
  * recipient has it, or it all aged out. A record is also purged when no block
  * arrived within idleHoldMs of its hold, and when neither its hold nor any of
  * its blocks is younger than 30 days (blocks that never arrived can't keep it).
+ *
+ * Kinds (wire/hold.js v2): a core is held as text or as media, fixed at its
+ * first hold. Each kind has its own quota (maxHeldCores, maxHeldMediaCores)
+ * and its own new-core buckets, so photos filling theirs never refuse or
+ * delay a text hold. Each quota raises one aggregate alert at
+ * heldAlertPercent, and again after it falls below nine tenths of that.
  */
 
 const { verifyHold, verifyAck, HOLD_MAX_AGE_MS } = require('./wire/hold')
@@ -23,6 +29,7 @@ const { agedLength, dropAged, valid } = require('./arrivals')
 const { KeyedLimiter } = require('./limits')
 
 const HEX32 = /^[0-9a-f]{64}$/
+const KINDS = ['text', 'media']
 
 class ApiError extends Error {
   constructor (status, message, extra = null) {
@@ -43,14 +50,15 @@ class HoldService {
    * @param {object} o
    * @param {object} o.state BlindApiState
    * @param {object} o.peer attachPeer() handle (setFloor, purge, length)
-   * @param {Map} o.held core hex -> { budget, limit, floor }
+   * @param {Map} o.held core hex -> { budget, limit, floor, kind }
    * @param {object} o.mutex KeyedMutex shared with retention
    * @param {object} o.growth GrowthBuffer
    * @param {object} o.config resolved config
    * @param {object} o.metrics
    * @param {() => number} o.now
+   * @param {(line: string) => void} [o.log] aggregate lines only
    */
-  constructor ({ state, peer, held, mutex, growth, config, metrics, now }) {
+  constructor ({ state, peer, held, mutex, growth, config, metrics, now, log = () => {} }) {
     this.state = state
     this.peer = peer
     this.held = held
@@ -59,23 +67,68 @@ class HoldService {
     this.config = config
     this.metrics = metrics
     this.now = now
+    this.log = log
+    this.counts = { text: 0, media: 0 }
+    this.alerted = { text: false, media: false }
     this.limits = {
       holds: new KeyedLimiter({ ratePerMinute: config.holdsPerCorePerMinute, now }),
       acksByToken: new KeyedLimiter({ ratePerMinute: config.acksPerTokenPerMinute, now }),
       acksByCore: new KeyedLimiter({ ratePerMinute: config.acksPerCorePerMinute, now }),
-      // One bucket for every core the API doesn't know yet (SR), and one
-      // for releases of such cores: a release needs no proof of work, so
-      // releases signed with throwaway keys must not spend the first holds'.
-      newCores: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: 1, now }),
-      newReleases: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: 1, now })
+      // One bucket per kind for every core the API doesn't know yet (SR),
+      // and one per kind for releases of such cores: a release needs no
+      // proof of work, so releases signed with throwaway keys must not
+      // spend the first holds'.
+      newCores: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: KINDS.length, now }),
+      newReleases: new KeyedLimiter({ ratePerMinute: config.newCoresPerMinute, maxKeys: KINDS.length, now })
     }
   }
 
-  /** Load the in-memory index of held cores. */
+  /** Load the in-memory index of held cores. Records from before kinds are text. */
   async load () {
     for await (const [core, rec] of this.state.scan('h')) {
-      this.held.set(core, { budget: rec.budget, limit: null, floor: rec.floor || 0 })
+      this._track(core, { budget: rec.budget, limit: null, floor: rec.floor || 0, kind: rec.kind || 'text' })
     }
+  }
+
+  quota (kind) {
+    return kind === 'media' ? this.config.maxHeldMediaCores : this.config.maxHeldCores
+  }
+
+  /** Add or replace a core in the in-memory index, keeping the per-kind counts. */
+  _track (core, entry) {
+    const old = this.held.get(core)
+    if (old) this.counts[old.kind || 'text']--
+    this.held.set(core, entry)
+    this.counts[entry.kind]++
+    this._checkAlert(entry.kind)
+  }
+
+  _untrack (core) {
+    const old = this.held.get(core)
+    if (!old) return
+    this.held.delete(core)
+    this.counts[old.kind || 'text']--
+    this._checkAlert(old.kind || 'text')
+  }
+
+  /**
+   * One aggregate line when a quota reaches the alert share. It re-arms only
+   * once the count falls below nine tenths of that share, so a count that
+   * hovers at the share (every hold and purge crossing it) logs once, not
+   * once per hold.
+   */
+  _checkAlert (kind) {
+    const quota = this.quota(kind)
+    const share = quota * this.config.heldAlertPercent
+    if (this.alerted[kind]) {
+      if (quota > 0 && this.counts[kind] * 1000 >= share * 9) return
+      this.alerted[kind] = false
+      return
+    }
+    if (!(quota > 0 && this.counts[kind] * 100 >= share)) return
+    this.alerted[kind] = true
+    this.metrics.inc('alert.' + kind + 'Held')
+    this.log('blind api alert: ' + kind + ' holds at ' + this.config.heldAlertPercent + '% of their quota (' + this.counts[kind] + ' of ' + quota + ')')
   }
 
   async hold (body) {
@@ -101,13 +154,20 @@ class HoldService {
     // Counted only once the writer's signature checks out, so a stranger who
     // knows the core key can't spend the writer's allowance.
     if (!this.limits.holds.take(core)) throw this._limited('hold')
+    // A core's kind is fixed at its first hold: its record counts against
+    // that kind's quota until it is purged.
+    const kind = parsed.kind
+    if (record && (record.kind || 'text') !== kind) {
+      this.metrics.inc('holdRefused.kind-changed')
+      throw new ApiError(403, 'hold: kind changed')
+    }
     // A core with neither a record nor a stub is new: the only kind a
-    // stranger can make, with a fresh key. Those share one bucket, charged
-    // after the proof of work, so nobody can spend it with junk, and renewals
-    // of known cores never wait behind a flood of new ones.
+    // stranger can make, with a fresh key. Those share one bucket per kind,
+    // charged after the proof of work, so nobody can spend it with junk, and
+    // renewals of known cores never wait behind a flood of new ones.
     const fresh = !record && !stub
     if (parsed.tokens.length === 0) {
-      if (fresh && !this.limits.newReleases.take('*')) throw this._limited('hold')
+      if (fresh && !this.limits.newReleases.take(kind)) throw this._limited('hold')
       await this._purge(core, { seq: parsed.seq, aged: Math.max(record ? record.aged || 0 : 0, stub ? stub.floor || 0 : 0) }, 'released')
       return { ok: true, purged: true }
     }
@@ -119,21 +179,22 @@ class HoldService {
     }
     // Full first: a refused hold leaves no record, so the same stamped body
     // could be sent again and again, each time spending the bucket for free.
-    if (!record && this.held.size >= this.config.maxHeldCores) {
-      this.metrics.inc('holdRefused.full')
+    if (!record && this.counts[kind] >= this.quota(kind)) {
+      this.metrics.inc(kind === 'media' ? 'holdRefused.media-full' : 'holdRefused.full')
       throw new ApiError(503, 'hold: blind peer full')
     }
-    if (fresh && !this.limits.newCores.take('*')) throw this._limited('hold')
+    if (fresh && !this.limits.newCores.take(kind)) throw this._limited('hold')
     const acks = {}
     for (const t of parsed.tokens) if (record && record.acks[t]) acks[t] = record.acks[t]
-    const entry = this.held.get(core) || { budget: 0, limit: null, floor: 0 }
+    const entry = this.held.get(core) || { budget: 0, limit: null, floor: 0, kind }
     // A larger budget lifts the limit a smaller one set; it is found again
     // if blocks still end past the new one.
     const resume = entry.limit !== null && parsed.budget > entry.budget
     if (resume) entry.limit = null
     entry.budget = parsed.budget
-    this.held.set(core, entry)
+    this._track(core, entry)
     const rec = {
+      kind,
       seq: parsed.seq,
       ts: parsed.ts,
       start: parsed.start,
@@ -216,7 +277,7 @@ class HoldService {
     // The stub goes first: from then on a registration of the core is
     // refused, and no crash leaves it with neither its hold nor its stub.
     await this.state.put('s', core, { lastSeq: seq, at: this.now(), floor: aged || 0 })
-    this.held.delete(core)
+    this._untrack(core)
     this.growth.forget(core)
     await this.state.del('h', core)
     await this.state.del('a', core)
@@ -229,7 +290,7 @@ class HoldService {
     return this.mutex.run(core, async () => {
       const rec = await this.state.get('h', core)
       if (rec) await this.state.put('s', core, { lastSeq: rec.seq, at: this.now(), floor: rec.aged || 0 })
-      this.held.delete(core)
+      this._untrack(core)
       this.growth.forget(core)
       if (!rec) return
       await this.state.del('h', core)
@@ -287,4 +348,4 @@ class HoldService {
   }
 }
 
-module.exports = { HoldService, ApiError, reasonOf }
+module.exports = { HoldService, ApiError, reasonOf, KINDS }

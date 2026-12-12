@@ -82,6 +82,43 @@ test('config: environment parsing, with bad values refused at start-up', () => {
   assert.throws(() => config.resolve({ powBits: 40 }), /powBits/)
 })
 
+test('config: photos have a quota of their own, and both quotas an alert share', () => {
+  const d = config.resolve(config.fromEnv({}))
+  assert.equal(d.maxHeldCores, 250000, 'text keeps its full quota')
+  assert.equal(d.maxHeldMediaCores, 4000)
+  assert.equal(d.heldAlertPercent, 50)
+  assert.ok(d.maxHeldMediaCores * 1024 * 1024 < 10e9 / 2, 'held photos stay under half the default mirror ceiling')
+  const c = config.resolve(config.fromEnv({ BLIND_API_MAX_HELD_MEDIA_CORES: '10000', BLIND_API_HELD_ALERT_PERCENT: '75' }))
+  assert.equal(c.maxHeldMediaCores, 10000)
+  assert.equal(c.heldAlertPercent, 75)
+  assert.equal(config.resolve(config.fromEnv({ BLIND_API_MAX_HELD_MEDIA_CORES: '0' })).maxHeldMediaCores, 0, '0 holds no photos')
+  assert.throws(() => config.fromEnv({ BLIND_API_MAX_HELD_MEDIA_CORES: 'many' }), /blind api/)
+  for (const pct of ['0', '101']) assert.throws(() => config.resolve(config.fromEnv({ BLIND_API_HELD_ALERT_PERCENT: pct })), /heldAlertPercent/)
+})
+
+test('held alert: once at the share, re-armed only below nine tenths of it, so a hovering count logs once', () => {
+  const { HoldService } = require('../../server/blind-api/holds')
+  const { Metrics } = require('../../server/blind-api/metrics')
+  const lines = []
+  const metrics = new Metrics()
+  const holds = new HoldService({ state: null, peer: null, held: new Map(), mutex: null, growth: null, config: config.resolve({ maxHeldMediaCores: 100, heldAlertPercent: 50 }), metrics, now: () => 0, log: l => lines.push(l) })
+  const add = n => { for (let i = 0; i < n; i++) holds._track('m' + holds.counts.media, { budget: 1, limit: null, floor: 0, kind: 'media' }) }
+  const drop = n => { for (let i = 0; i < n; i++) holds._untrack('m' + (holds.counts.media - 1)) }
+  add(49)
+  assert.equal(lines.length, 0)
+  add(1)
+  assert.equal(lines.length, 1, 'at half')
+  for (let i = 0; i < 20; i++) { drop(1); add(1) }
+  assert.equal(lines.length, 1, 'hovering at half: no new line')
+  drop(5) // 45: not below nine tenths of half yet
+  add(5)
+  assert.equal(lines.length, 1)
+  drop(6) // 44: re-armed
+  add(6)
+  assert.equal(lines.length, 2)
+  assert.equal(metrics.snapshot().counters['alert.mediaHeld'], 2)
+})
+
 test('limits: token buckets refill, and no map grows past its ceiling', async () => {
   let now = 0
   const limiter = new KeyedLimiter({ ratePerMinute: 2, maxKeys: 100, now: () => now })

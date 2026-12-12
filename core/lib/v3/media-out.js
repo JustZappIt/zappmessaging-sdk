@@ -8,8 +8,10 @@
  *   descriptor goes out at once in an ordinary message, and they fetch the
  *   media core directly from us over the conversation's connections;
  * - if anyone is absent, the media core goes to the blind peer first: a
- *   signed `hold` with the absent recipients' ack tokens and its own budget
- *   (one 1 MiB proof-of-work unit), then an upload over a link with a fresh
+ *   signed `hold` (a v2 hold of kind 'media', so the blind peer counts it
+ *   against its photo quota, not text's) with the absent recipients' ack
+ *   tokens and its own budget (one 1 MiB proof-of-work unit), then an
+ *   upload over a link with a fresh
  *   key. Only once the blind peer holds every block does the descriptor go
  *   out (marked `held`), so nobody is ever shown a photo that is nowhere to
  *   be fetched. Until then the send can be cancelled, and nobody saw it.
@@ -78,11 +80,13 @@ class MediaUploads {
     const name = NAME_PREFIX + conversationId + '/' + b4a.toString(hcrypto.randomBytes(16), 'hex')
     const core = this.m.sync.store.get({ name, encryption: { key } })
     await core.ready()
-    await core.append(media.toBlocks(data))
-    const binding = media.signMediaBinding(this.m.identity, conversationId, id, core.keyPair)
+    // Zeros up to the size class, inside the core's encryption (media.js).
+    const stored = media.paddedSize(data.byteLength)
+    await core.append(media.toBlocks(media.pad(data)))
+    const binding = media.signMediaBinding(this.m.identity, conversationId, { id, size: data.byteLength, stored }, core.keyPair)
     const coreHex = b4a.toString(core.key, 'hex')
     if (binding.key !== coreHex) throw new Error('media: core is not a quorum-1 ed25519 core')
-    const descriptor = { v: media.VERSION, id, mime, size: data.byteLength, width, height, key: b4a.toString(key, 'hex'), core: binding }
+    const descriptor = { v: media.VERSION, id, mime, size: data.byteLength, stored, width, height, key: b4a.toString(key, 'hex'), core: binding }
     if (thumb !== undefined) descriptor.thumb = thumb
     media.validateDescriptor(descriptor)
 
@@ -98,6 +102,7 @@ class MediaUploads {
       id,
       mime,
       size: data.byteLength,
+      stored,
       width,
       height,
       blocks: core.length,
@@ -215,11 +220,20 @@ class MediaUploads {
     await this.pause()
   }
 
-  /** The bytes of one of our own photos, read back and checked. */
+  /**
+   * The bytes of one of our own photos, read back and checked, over a
+   * session of its own: the one sending uses is closed once the photo is
+   * delivered or sent (and on pause), which would fail a read in flight, and
+   * a read must not leave a finished photo's core open.
+   */
   async read (rec) {
-    const core = await this._open(rec)
+    const core = await this._session(rec)
     if (!core) throw media.mediaError('MEDIA_GONE', 'media: no longer on this device')
-    return this.M.readVerified(core, rec)
+    try {
+      return await this.M.readVerified(core, rec)
+    } finally {
+      await this._dispose(core)
+    }
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────
@@ -249,6 +263,13 @@ class MediaUploads {
   async _open (rec) {
     const open = this.cores.get(rec.core)
     if (open) return open
+    const core = await this._session(rec)
+    if (core) this.cores.set(rec.core, core)
+    return core
+  }
+
+  /** A new session on the photo's core, or null if it is no longer here whole. */
+  async _session (rec) {
     const state = this.m.states.get(rec.conv)
     if (!state || state.deleted || rec.dropped) return null
     const core = this.m.sync.store.get({ name: rec.name, encryption: { key: b4a.from(rec.descriptor.key, 'hex') } })
@@ -257,7 +278,6 @@ class MediaUploads {
       await this._dispose(core)
       return null
     }
-    this.cores.set(rec.core, core)
     return core
   }
 
@@ -364,7 +384,7 @@ class MediaUploads {
     // A hold lists at most MAX_TOKENS: the absent come first (send()).
     const tokens = rec.pending.slice(0, MAX_TOKENS).map(r => tokenHash(ackToken(this.m.identity, r, coreKey)))
     const budget = rec.pending.length ? budgetFor(core.byteLength) : 0
-    const body = signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget, tokens })
+    const body = signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget, tokens, kind: 'media' })
     rec.holding = seq
     try {
       await this.client.hold(body)
@@ -429,7 +449,7 @@ class MediaUploads {
     const core = this.cores.get(rec.core) || await this._openQuiet(rec)
     if (!core) return null
     const seq = Math.max(this.m.now(), rec.lastSeq + 1, (rec.holding || 0) + 1)
-    return signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget: 0, tokens: [] })
+    return signHold(core.keyPair, { seq, ts: this.m.now(), start: 0, budget: 0, tokens: [], kind: 'media' })
   }
 
   async _openQuiet (rec) {

@@ -54,7 +54,7 @@ function hostOf (stream) {
  * @param {import('blind-peer')} blindPeer ready, not yet listening
  * @param {object} o
  * @param {object} o.config resolved config
- * @param {Map} o.held core hex -> { budget, limit, floor }
+ * @param {Map} o.held core hex -> { budget, limit, floor, kind }
  * @param {object} o.state BlindApiState
  * @param {object} o.growth GrowthBuffer
  * @param {object} o.metrics counters
@@ -436,7 +436,8 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
    * 1. the largest recent writers, held or not (plan g);
    * 2. then blind-peer's own order (least recently active first), sparing
    *    held cores;
-   * 3. held cores in that order only if nothing else is left.
+   * 3. held photos (media holds) in that order, sparing held text;
+   * 4. held text in that order only if nothing else is left.
    * Announced cores (trusted peers) are never cleared, as in the stock GC.
    */
   async function gc () {
@@ -451,13 +452,18 @@ function attachPeer (blindPeer, { config, held, state, growth, metrics, now, onH
       if (!record || record.announce || record.bytesAllocated === 0) continue
       cleared += await evictLocked(core, record)
     }
-    for (const spareHeld of [true, false]) {
+    const spared = [
+      core => held.has(core),
+      core => held.has(core) && held.get(core).kind !== 'media',
+      () => false
+    ]
+    for (const spare of spared) {
       if (done()) break
       for await (const record of db.createGcCandidateReadStream()) {
         if (done()) break
         if (record.announce || record.bytesAllocated === 0) continue
         const core = hexOf(record.key)
-        if (spareHeld && held.has(core)) continue
+        if (spare(core)) continue
         cleared += await evictLocked(core, record)
       }
     }

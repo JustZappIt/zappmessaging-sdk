@@ -38,9 +38,9 @@ async function writerCore (t, blocks = 3, size = 100) {
 }
 
 /** A signed hold for `core` on the API's clock, stamped unless pow is false. */
-async function signed (bp, core, { tokens, start = 0, budget = hold.BUDGET_UNIT, seq, ts, pow = true } = {}) {
+async function signed (bp, core, { tokens, start = 0, budget = hold.BUDGET_UNIT, seq, ts, pow = true, kind = 'text' } = {}) {
   const now = bp.clock.now()
-  const body = hold.signHold(core.keyPair, { seq: seq ?? now, ts: ts ?? now, start, budget, tokens: tokens.map(t => tokenHash(t)) })
+  const body = hold.signHold(core.keyPair, { seq: seq ?? now, ts: ts ?? now, start, budget, tokens: tokens.map(t => tokenHash(t)), kind })
   if (pow) body.pow = await stampHold({ core: body.core, budget }, { bits: bp.api.config.powBits })
   return body
 }

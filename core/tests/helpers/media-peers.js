@@ -51,22 +51,30 @@ async function stored (store, coreHex) {
   return true
 }
 
-/** A media core with `bytes`, and a descriptor saying what the caller likes about it, signed by `peer`. */
-async function forged (peer, conv, bytes, over = {}, { id = media.mediaIdOf(bytes), serve = true } = {}) {
+/**
+ * A media core with `bytes` (zero-padded, or as `padding` makes them: bytes,
+ * or the blocks themselves), and a
+ * descriptor saying what the caller likes about it, signed by `peer`: sizes
+ * in `over` are signed into the binding too.
+ */
+async function forged (peer, conv, bytes, over = {}, { id = media.mediaIdOf(bytes), serve = true, padding = null } = {}) {
   const key = hcrypto.randomBytes(32)
   const core = peer.store.get({ name: 'forged/' + b4a.toString(hcrypto.randomBytes(8), 'hex'), encryption: { key } })
   await core.ready()
-  await core.append(media.toBlocks(bytes))
+  const size = over.size ?? bytes.byteLength
+  const sizes = { size, stored: over.stored ?? media.paddedSize(size) }
+  const data = padding ? padding(bytes) : media.pad(bytes)
+  await core.append(Array.isArray(data) ? data : media.toBlocks(data))
   const info = media.imageInfo(bytes)
   const descriptor = {
-    v: 1,
+    v: media.VERSION,
     id,
     mime: info.mime,
-    size: bytes.byteLength,
+    ...sizes,
     width: info.width,
     height: info.height,
     key: b4a.toString(key, 'hex'),
-    core: media.signMediaBinding(peer.identity, conv, id, core.keyPair),
+    core: media.signMediaBinding(peer.identity, conv, { id, ...sizes }, core.keyPair),
     ...over
   }
   if (serve) peer.messenger.session(conv).forEachPeer(p => core.replicate(p.conn))

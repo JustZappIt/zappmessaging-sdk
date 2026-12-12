@@ -61,7 +61,7 @@ async function attachBlindApi (blindPeer, opts = {}) {
     now,
     onHeldEvicted: core => holds.evicted(core).catch(() => metrics.inc('evictionErrors'))
   })
-  holds = new HoldService({ state, peer, held, mutex, growth, config, metrics, now })
+  holds = new HoldService({ state, peer, held, mutex, growth, config, metrics, now, log })
   await holds.load()
   const retention = new Retention({ blindPeer, state, peer, holds, growth, mutex, config, metrics, now, log })
   await retention.markDeploy()
@@ -81,8 +81,16 @@ async function attachBlindApi (blindPeer, opts = {}) {
     }
   }
 
+  // heldCores is every hold; heldText and heldMedia are each quota's count,
+  // and the *Percent gauges what O2's dashboard alerts on (heldAlertPercent).
   function snapshot () {
     metrics.set('heldCores', held.size)
+    for (const kind of ['text', 'media']) {
+      const name = kind === 'text' ? 'Text' : 'Media'
+      const quota = holds.quota(kind)
+      metrics.set('held' + name, holds.counts[kind])
+      metrics.set('held' + name + 'Percent', quota > 0 ? Math.floor(holds.counts[kind] * 100 / quota) : 100)
+    }
     return metrics.snapshot()
   }
 
