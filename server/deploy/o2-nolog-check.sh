@@ -7,13 +7,15 @@
 #   sudo ./o2-nolog-check.sh pi      # push sender (Orange Pi)
 #
 # It checks that:
-#   1. Caddy has no `log` directive, so no access log (the adapted JSON has no
-#      "logs", and no uncommented `log` line in the Caddyfile);
+#   1. Caddy has no `log` directive, so no access log (no server in the
+#      adapted JSON has "logs", and no uncommented `log` line in the
+#      Caddyfile other than the global `log default {` that drops loggers);
 #   2. the services' journal lines hold no IP address other than the host's
 #      own, loopback and the WireGuard pair;
 #   3. their metrics lines are aggregate counters only: numbers under fixed
 #      names, nothing that looks like a key or an address;
-#   4. Caddy's own journal has no access-log line. Addresses in it are shown
+#   4. Caddy's own journal has no access-log line, and no address in an
+#      error line (http.log.error, layer4). Other addresses in it are shown
 #      as a warning: ACME validators' addresses appear when a certificate is
 #      issued, and are not users'.
 #
@@ -55,8 +57,10 @@ pass () { echo "PASS  $*"; }
 warn () { echo "WARN  $*"; }
 fail () { echo "FAIL  $*"; failed=1; }
 
-# IPv4, and IPv6 with at least three colons or a "::" (so times like 12:34:56 don't match).
-ip_pattern='([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9A-Fa-f]{1,4}:){3,7}[0-9A-Fa-f]{1,4}|[0-9A-Fa-f]{0,4}::[0-9A-Fa-f:]*[0-9A-Fa-f]'
+# IPv4; IPv6 with at least three colons; any IPv6 with a "::", whole (so
+# 2001:db8:1::5 and a prefix like 2001:db8:: match as one). Times like
+# 12:34:56 don't match.
+ip_pattern='([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9A-Fa-f]{1,4}:){3,7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?::([0-9A-Fa-f]{1,4}(:[0-9A-Fa-f]{1,4})*)?'
 allowed_ips="127.0.0.1 0.0.0.0 ::1 :: 10.66.0.1 10.66.0.2 $own_ips"
 
 # Addresses in stdin that aren't allowed, one per line, unique.
@@ -78,16 +82,26 @@ journal () {
 if [ ! -f "$caddyfile" ]; then
   fail "caddy: $caddyfile not found"
 else
-  if grep -nE '^[[:space:]]*log([[:space:]]|\{|$)' "$caddyfile" >/dev/null; then
+  # The global `log default {` (it only drops loggers) is allowed; a site's
+  # `log default` would also pass here, and the adapted config catches it.
+  log_lines="$(grep -nE '^[[:space:]]*log([[:space:]]|\{|$)' "$caddyfile" | grep -vE '^[0-9]+:[[:space:]]*log[[:space:]]+default[[:space:]]*\{')"
+  if [ -n "$log_lines" ]; then
     fail "caddy: a log directive in $caddyfile:"
-    grep -nE '^[[:space:]]*log([[:space:]]|\{|$)' "$caddyfile" | sed 's/^/      /'
+    printf '%s\n' "$log_lines" | sed 's/^/      /'
   else
     pass "caddy: no log directive in $caddyfile"
   fi
   if command -v caddy >/dev/null 2>&1; then
     if adapted="$(caddy adapt --config "$caddyfile" --adapter caddyfile 2>/dev/null)"; then
-      if printf '%s' "$adapted" | grep -q '"logs"'; then
-        fail "caddy: the adapted config has \"logs\" (access logging on, an import may hold a log directive)"
+      # Access logs exist only where a server has "logs" (any import included).
+      logging_servers="$(printf '%s' "$adapted" | node -e '
+        let c
+        try { c = JSON.parse(require("fs").readFileSync(0, "utf8")) } catch { console.log("(unparsable)"); process.exit(0) }
+        const servers = (((c || {}).apps || {}).http || {}).servers || {}
+        for (const [name, s] of Object.entries(servers)) if (s && s.logs) console.log(name)
+      ')"
+      if [ -n "$logging_servers" ]; then
+        fail "caddy: access logging on in the adapted config (an import may hold a log directive): $(echo $logging_servers)"
       else
         pass "caddy: the adapted config (imports included) has no access logging"
       fi
@@ -161,6 +175,11 @@ if printf '%s\n' "$caddy_lines" | grep -q 'http\.log\.access'; then
   fail "caddy journal: access-log lines (http.log.access) present"
 else
   pass "caddy journal: no access-log lines"
+fi
+error_lines="$(printf '%s\n' "$caddy_lines" | grep -E '"logger":"(http\.log\.error|layer4)' || true)"
+if [ -n "$(printf '%s\n' "$error_lines" | foreign_ips)" ]; then
+  fail "caddy journal: client addresses in error lines (http.log.error, layer4); add the global 'log default { exclude ... }' from the example Caddyfile"
+  printf '%s\n' "$error_lines" | head -3 | cut -c1-200 | sed 's/^/      /'
 fi
 caddy_ips="$(printf '%s\n' "$caddy_lines" | foreign_ips)"
 if [ -n "$caddy_ips" ]; then

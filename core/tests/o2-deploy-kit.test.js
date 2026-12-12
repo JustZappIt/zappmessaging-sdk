@@ -84,8 +84,10 @@ test('o2 kit files hold placeholders, no secrets and no Caddy log directive', ()
   assert.deepEqual(findings, [])
   for (const file of ['deploy/vm/Caddyfile.vm.example', 'deploy/relay-box/Caddyfile.relay.example', 'push/deploy/Caddyfile.pi.example']) {
     const text = fs.readFileSync(path.join(SERVER, file), 'utf8')
-    assert.doesNotMatch(text, /^\s*log(\s|\{|$)/m, file)
+    // Only the global `log default {` that drops loggers; no site logs.
+    assert.doesNotMatch(text.replace(/^\s*log default \{$/m, ''), /^\s*log(\s|\{|$)/m, file)
   }
+  assert.match(fs.readFileSync(path.join(SERVER, 'deploy/relay-box/Caddyfile.relay.example'), 'utf8'), /^\s*exclude http\.log\.error layer4$/m)
   assert.match(fs.readFileSync(path.join(SERVER, 'push/deploy/Caddyfile.pi.example'), 'utf8'), /^\s*bind 10\.66\.0\.2$/m)
 })
 
@@ -97,7 +99,8 @@ test('o2-alert forwards the alert line and counter rises only', () => {
     metrics({ 'holdRefused.full': 0, 'http.ok': 9 }),
     'blind api alert: text holds at 50% of their quota (125000 of 250000)',
     metrics({ 'holdRefused.full': 3, 'purged.lapsed': 2 }),
-    'invite mailbox metrics ' + JSON.stringify({ counters: {}, gauges: { dedupeDropped: 5 } })
+    'invite mailbox metrics ' + JSON.stringify({ counters: {}, gauges: { dedupeDropped: 5 } }),
+    'Blind relay session error: blind api alert: not the API\'s own line'
   ], {}, counters)
   assert.deepEqual(first.messages, [
     'blind api alert: text holds at 50% of their quota (125000 of 250000)',
@@ -170,4 +173,36 @@ test('o2-nolog-check passes a clean host and fails a logging one', { skip: !HAS_
   assert.match(dirty.stdout, /203\.0\.113\.9/)
   assert.match(dirty.stdout, /FAIL {2}metrics/)
   assert.match(dirty.stdout, /FAIL {2}caddy journal: access-log/)
+
+  // IPv6 in any form, and Caddy's error loggers, which name the client.
+  const v6 = run(
+    '--caddyfile', path.join(DEPLOY, 'relay-box/Caddyfile.relay.example'),
+    '--journal', file('v6.txt', 'connect to 2001:db8:1::5 failed\nprefix 2001:db8::\n'),
+    '--caddy-journal', file('caddy-err.txt', '{"level":"warn","logger":"layer4","msg":"matching connection","remote":"203.0.113.9:4000"}')
+  )
+  assert.equal(v6.status, 1)
+  assert.match(v6.stdout, /PASS {2}caddy: no log directive/)
+  assert.match(v6.stdout, /2001:db8:1::5/)
+  assert.match(v6.stdout, /2001:db8::/)
+  assert.match(v6.stdout, /FAIL {2}caddy journal: client addresses in error lines/)
+})
+
+test('o2-nolog-check reads access logging from the adapted config', { skip: !HAS_BASH }, t => {
+  const dir = temporary(t)
+  const file = (name, text, mode) => { fs.writeFileSync(path.join(dir, name), text, { mode }); return path.join(dir, name) }
+  // A stand-in for `caddy adapt` that prints the JSON in $ADAPTED.
+  fs.mkdirSync(path.join(dir, 'bin'))
+  fs.writeFileSync(path.join(dir, 'bin/caddy'), '#!/bin/sh\ncat "$ADAPTED"\n', { mode: 0o755 })
+  const journal = file('j.txt', 'blind api metrics {"counters":{"http.ok":1},"gauges":{}}')
+  const run = adapted => spawnSync('bash', [path.join(DEPLOY, 'o2-nolog-check.sh'), 'relay',
+    '--caddyfile', path.join(DEPLOY, 'relay-box/Caddyfile.relay.example'), '--journal', journal, '--caddy-journal', journal, '--own-ips', '198.51.100.7'],
+  { encoding: 'utf8', env: { ...process.env, PATH: path.join(dir, 'bin') + path.delimiter + process.env.PATH, ADAPTED: file('adapted.json', JSON.stringify(adapted)) } })
+
+  const runtimeOnly = run({ logging: { logs: { default: { exclude: ['http.log.error', 'layer4'] } } }, apps: { http: { servers: { srv0: { listen: [':8443'] } } } } })
+  assert.equal(runtimeOnly.status, 0, runtimeOnly.stdout)
+  assert.match(runtimeOnly.stdout, /PASS {2}caddy: the adapted config/)
+
+  const access = run({ apps: { http: { servers: { srv0: { listen: [':8443'], logs: { logger_names: { 'x.invalid': ['log0'] } } } } } } })
+  assert.equal(access.status, 1)
+  assert.match(access.stdout, /FAIL {2}caddy: access logging on in the adapted config .*srv0/)
 })

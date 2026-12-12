@@ -36,7 +36,9 @@ const https = require('https')
 const { spawnSync } = require('child_process')
 
 const DEFAULT_COUNTERS = ['holdRefused.full', 'holdRefused.media-full', 'purged.lapsed', 'dedupeDropped']
-const ALERT_LINE = /blind api alert: .*/
+// Anchored: the API writes the line itself (--output=cat), so the same words
+// inside another line (an error message, say) are never forwarded.
+const ALERT_LINE = /^blind api alert: .*/
 // "blind api metrics {...}", "invite mailbox metrics {...}", "push metrics {...}"
 const METRICS_LINE = /^(?:.*?: )?([a-z][a-z ]*?) metrics (\{.*\})\s*$/
 const MAX_MESSAGE = 4000

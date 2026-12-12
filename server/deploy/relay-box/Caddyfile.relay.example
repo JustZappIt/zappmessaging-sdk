@@ -14,12 +14,21 @@
 #   client's real address in X-Forwarded-For (its per-address caps need it).
 # Port 80 forwards the push host to the Pi, for its certificate (HTTP-01).
 #
-# No `log` directive anywhere: no access logs (plan i).
+# No `log` directive in any site: no access logs (plan i).
 {
+	# Caddy still logs, with no access log, every 5xx (http.log.error) with the
+	# client's address, and layer4 logs the client's address for a connection
+	# that closes or stalls before its TLS hello. Drop both loggers, so no
+	# client address reaches the journal (o2-nolog-check.sh checks it).
+	log default {
+		exclude http.log.error layer4
+	}
 	https_port 8443
 	# No HTTP->HTTPS redirect server: only the push host is served on :80.
 	auto_https disable_redirects
 	servers 127.0.0.1:8443 {
+		# No HTTP/3: it would advertise UDP 8443 (Alt-Svc), which is closed.
+		protocols h1 h2
 		listener_wrappers {
 			proxy_protocol {
 				timeout 5s

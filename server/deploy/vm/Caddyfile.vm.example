@@ -2,8 +2,15 @@
 # Add it beside the existing sites; leave those (ntfy, the phones'
 # /zapp-invite block) as they are. O2-RUNBOOK.md, step 4.
 #
-# - No `log` directive, here or anywhere in the file: Caddy then writes no
+# - No `log` directive, here or in any other site: Caddy then writes no
 #   access log (plan i). o2-nolog-check.sh checks it.
+# - Caddy still logs every 5xx with the client's address (http.log.error),
+#   for example while the blind peer restarts. Add this to the file's global
+#   options block (the first block, without a site name; create it if there
+#   is none):
+#       log default {
+#           exclude http.log.error
+#       }
 # - CORS is left to the apps: Caddy adds no CORS header and passes OPTIONS
 #   through, and each app answers only its configured origins.
 # - request_buffers: Caddy reads the whole body before it opens a backend
