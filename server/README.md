@@ -177,7 +177,9 @@ retried after the next sweep), and counts `compactions` and
 One thing survives a compaction: the MANIFEST keeps the boundary keys of
 SST files it has seen (a core key, or an index key such as a referrer),
 never a block or a value, and RocksDB writes a fresh one only when it opens
-the database. A restart of the service clears them.
+the database. A restart of the service clears them:
+`deploy/vm/zapp-blind-peer-restart.timer` restarts it on the 1st and the 15th
+of each month.
 
 ### Text and photo quotas
 

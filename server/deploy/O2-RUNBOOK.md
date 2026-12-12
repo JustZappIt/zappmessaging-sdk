@@ -74,13 +74,14 @@ The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web m
      -p EnvironmentFile=/etc/zapp-blind-push/mailbox.env -p EnvironmentFile=/etc/zapp-blind-push/blind-api.env \
      /usr/bin/node -e "for (const m of ['mailbox','blind-api']) { const c = require('/opt/zapp-blind-push/vendor/' + m + '/config'); c.resolve(c.fromEnv(process.env)) } console.log('config ok')"
    ```
-6. **Unit drop-in:** `vm/zapp-blind-peer.o2.conf` → `/etc/systemd/system/zapp-blind-peer.service.d/o2.conf`; `systemctl daemon-reload; systemd-analyze verify zapp-blind-peer.service`.
+6. **Unit drop-in and restart timer:** `vm/zapp-blind-peer.o2.conf` → `/etc/systemd/system/zapp-blind-peer.service.d/o2.conf`; `install -m 0644 vm/zapp-blind-peer-restart.service vm/zapp-blind-peer-restart.timer /etc/systemd/system/`; `systemctl daemon-reload; systemd-analyze verify zapp-blind-peer.service zapp-blind-peer-restart.timer; systemctl enable --now zapp-blind-peer-restart.timer` (it uses `try-restart`, which does nothing while the service is stopped).
 7. **Start:** `systemctl start zapp-blind-peer` (window ends).
 8. **Caddy:** add `vm/Caddyfile.vm.example`'s site block (with the `blind` host name) to `/etc/caddy/Caddyfile`, and its `log default { exclude http.log.error }` to the global options block; `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; systemctl reload caddy`.
 
 **Done:**
 - `journalctl -u zapp-blind-peer -n 50` shows `blind-peer ready: <the same key as before the window>` and `blind api: existing blocks dated to deploy for N core(s)`, and no error.
 - `ss -ltnp | grep -E ':4973[79]|:49741'` shows 49739 and 49741 on `127.0.0.1` only.
+- `systemctl list-timers zapp-blind-peer-restart.timer` shows the next run on the 1st or the 15th at 04:00 UTC (up to 10 minutes later). After that run, `journalctl -u zapp-blind-peer-restart -n 5` shows it finished and `journalctl -u zapp-blind-peer` shows `blind-peer ready: <the same key>` again.
 - From any machine (each answers `400`; `404` means a prefix problem):
   ```sh
   for p in v3/blind/hold zapp-invite/v3/put zapp-invite/put; do
@@ -93,7 +94,7 @@ The SDK server at **7349a8c or later** (it refuses v1 hold stamps, so zapp-web m
 - G1's checks still hold (plan (b), "Verify afterwards"): the stranger probe gets nothing, two phones exchange a DM with one offline, FCM arrives (store build), the ntfy doorbell rings (foss build), and `register-push-endpoint` answers.
 
 **Compaction (M8, deletion is logical only):** the blind API compacts the blind peer's RocksDB and its own after a sweep that follows a deletion, at most once per `BLIND_API_COMPACT_INTERVAL_MS` (a day), and after the first sweep at start if the last run is over a day old, which on this first start it always is (server/README.md, "Deleted bytes leave the disk"). Each run rewrites the live mirror (hence the free-space check in step 2). Within a few minutes of step 7 the journal shows `compaction: done in Ns`: that first run is the measurement on this VM, so note N. If it says `compaction: failed`, or N is near an hour (the sweep period), report it.
-The MANIFEST keeps SST boundary keys (a core key or referrer, never a block) until RocksDB reopens the database: a restart of `zapp-blind-peer` in a quiet moment, at least once every 30 days, clears them. Confirm the VM's boot volume is encrypted at rest (Oracle encrypts block volumes by default; check the console).
+The MANIFEST keeps SST boundary keys (a core key or referrer, never a block) until RocksDB reopens the database: `zapp-blind-peer-restart.timer` (step 6) restarts the service on the 1st and the 15th at 04:00 UTC, so they go within 17 days. Confirm the VM's boot volume is encrypted at rest (Oracle encrypts block volumes by default; check the console).
 
 ## 5. Alerts on the VM
 
