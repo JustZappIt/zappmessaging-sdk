@@ -159,6 +159,11 @@ full photo quota refuses only new photos (`holdRefused.media-full`) and text
 keeps its whole quota (`holdRefused.full`). Under storage pressure, after
 the largest recent writers, held photos are evicted before held text.
 
+Deploy this server before any client that sends v2 holds. A server from
+before kinds answers a v2 hold 403 `hold: unsupported version`, and the
+client then shows the photo as failed (`refused`); text, still v1, is
+unaffected. Holds stored before the upgrade count as text.
+
 On the O2 dashboard, watch the gauges `heldText` and `heldMedia` (counts)
 and `heldTextPercent` and `heldMediaPercent` (share of each quota), and
 alert on the `blind api alert:` log line or the `alert.textHeld` and
