@@ -275,6 +275,47 @@ test('a held core that grows past its declared budget gets a new hold with a lar
   assert.equal(posted[1].budget, 2 * hold.BUDGET_UNIT)
 })
 
+test('a text hold is renewed in a new stamp period only while it has blocks to upload, and not after giving up', async () => {
+  const { Delivery } = require('../lib/v3/delivery')
+  // A period edge relative to now; the clock is injected.
+  const edge = (hold.holdPeriod(Date.now()) + 1) * hold.HOLD_PERIOD_MS
+  let now = edge - 60 * 1000
+  let held = 0
+  const posted = []
+  const client = { hold: async (body) => { posted.push(body) }, heldLength: () => held }
+  const self = hex(alice.publicKey)
+  const b = hex(bob.publicKey)
+  const entry = { key: hex(coreKey), core: { keyPair: writer, byteLength: 100 } }
+  const state = { id: 'c', members: new Map([[self, { current: { key: hex(coreKey) } }]]) }
+  const messenger = { self, identity: alice, emit: () => {}, states: new Map([['c', state]]), views: new Map(), sessions: new Map(), sync: { entry: () => entry } }
+  const delivery = new Delivery({ messenger, client, kv: new MemoryKV(), now: () => now, timers: { setTimeout, clearTimeout, setInterval, clearInterval } })
+  delivery._upload = async () => {}
+  const rec = { conv: 'c', core: hex(coreKey), length: 2, need: { [b]: 2 }, known: {}, sticky: [], pending: [b], registered: false, start: 0, lastSeq: 0, sent: 0, delivered: 0, checks: [], failures: 0, dirty: true }
+  await delivery._evaluate(rec)
+  held = 2 // the blind peer has every block, under this period's stamp
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 1)
+
+  // Next period: those blocks keep their 30 days without a renewal, and
+  // renewing after they aged out would bring them back.
+  now = edge + 1000
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 1, 'nothing left to upload: no renewal')
+  rec.length = 3 // a new message
+  rec.need[b] = 3
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 2, 'a block to upload: renewed, freshly stamped')
+  assert.equal(rec.period, hold.holdPeriod(edge))
+
+  // Refusals made us give up on it: a later period doesn't revive it.
+  now += hold.HOLD_PERIOD_MS
+  rec.length = 4
+  rec.need[b] = 4
+  rec.failures = 10
+  await delivery._evaluate(rec)
+  assert.equal(posted.length, 2)
+})
+
 test('a photo still uploading in a new stamp period renews its media hold, freshly stamped, once', async () => {
   const { MediaUploads } = require('../lib/v3/media-out')
   // A period edge relative to now; the uploader's clock is injected.

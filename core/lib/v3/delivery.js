@@ -46,7 +46,10 @@
  *   In memory only: a reopened tab may ping once more.
  * - A hold's proof of work is bound to its period (pow.js) and the blind
  *   peer lets a hold lapse once its stamp is two periods old, so a hold still
- *   registered is sent again, freshly stamped, in each new period.
+ *   registered with blocks left to upload is sent again, freshly stamped, in
+ *   each new period. Blocks uploaded under a stamp of their own period are
+ *   kept their whole 30 days without one; renewing a hold whose blocks all
+ *   aged out would bring them back once the blind peer's stub has gone.
  * - A pending recipient leaves the hold once its own claim shows it holds what
  *   it needs, or when it is removed; a hold with no tokens left releases the
  *   core and the blind peer purges it. Acks (catch-up.js) clear it from the
@@ -380,9 +383,9 @@ class Delivery {
     // The core grew past the budget the last hold declared: the blind peer
     // refuses blocks beyond it, so declare a larger one.
     if (rec.registered && entry && budgetFor(entry.core.byteLength) > (rec.budget || 0)) rec.dirty = true
-    // A new period: renew the hold with a fresh stamp before the blind peer
-    // lets it lapse. Not once refusals made us give up on it.
-    if (rec.registered && rec.period !== holdPeriod(this.now()) && (rec.failures || 0) < MAX_HOLD_FAILURES) rec.dirty = true
+    // A new period with blocks still to upload: renew the hold with a fresh
+    // stamp, so they get their 30 days. Not once refusals made us give up on it.
+    if (rec.registered && uploadedOf(rec) < rec.length && rec.period !== holdPeriod(this.now()) && (rec.failures || 0) < MAX_HOLD_FAILURES) rec.dirty = true
     if (rec.dirty && this.client) await this._syncHold(rec, state, entry)
     // Only while the blind peer lacks blocks: an idle link closes after
     // linkLingerMs, and reopening it on every tick churned fresh links.
