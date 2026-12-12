@@ -8,7 +8,7 @@
  *     storage: { key, name?, indexedDB?, locks?, onerror? },
  *     relay: { links: () => new RelayConnection({ url, route, open, onChange }) },
  *     http: { request: (req) => transport.request(req) },
- *     blindPeer: { publicKey, stamp },            // optional; null runs without one. stamp({ core, budget, ts }): the hold PoW (pow.js stampHold)
+ *     blindPeer: { publicKey, stamp, powBits? },  // optional; null runs without one. stamp({ core, budget, ts }, { bits }?): the hold PoW (pow.js stampHold) at its own bits, powBits (default pow.js DEFAULT_BITS)
  *     push: { enabled: true },                    // optional: the P1 push client (web.push, for W15)
  *     sessions: { max: 4 },                       // conversations online at once
  *     media: { allowed: () => boolean },          // photos may travel now: false on the private route
@@ -27,7 +27,9 @@
  * - HTTP: mailbox and blind-peer calls through `http.request`, route-classed
  *   (http.js). Mailbox deposits are stamped with pow.js stampDeposit at
  *   `mailbox.powBits` (M7's server refuses them unstamped) unless W8 passes
- *   its own `mailbox.stamp` (e.g. one that runs in another worker).
+ *   its own `mailbox.stamp` (e.g. one that runs in another worker). A stamp
+ *   seam takes an optional third `{ bits }`: the bits a mailbox asked for in
+ *   a refusal (v3/pow-bits.js), and `blindPeer.stamp` a second, likewise.
  * - push (P1): with `push.enabled`, a PushClient (v3/push-client.js) whose
  *   calls go through the same HTTP seam (jsonCall) under the push-register
  *   and push-ping classes, with its state in the sealed KV. `web.push` is it,
@@ -140,7 +142,7 @@ function createWebMessenger (opts = {}) {
         pushSeams = this.push.seams()
       }
       const blind = blindPeer
-        ? relayBlindPeer({ publicKey: blindPeer.publicKey, links: blindPeer.links || relay.links, post, stamp: blindPeer.stamp, timers: t })
+        ? relayBlindPeer({ publicKey: blindPeer.publicKey, links: blindPeer.links || relay.links, post, stamp: blindPeer.stamp, powBits: blindPeer.powBits, timers: t })
         : null
       this.messenger = new Messenger({
         identity,
@@ -151,7 +153,8 @@ function createWebMessenger (opts = {}) {
           post,
           // Group link reads, under their own class (http.js, v3/link-schedule.js).
           linkPost: corePost(http.request, { signal: calls.signal, classes: LINK_ROUTE_CLASSES }),
-          stamp: mailbox.stamp || ((box, to) => stampDeposit(box, to, { bits: mailbox.powBits }))
+          stamp: mailbox.stamp || ((box, to, opts) => stampDeposit(box, to, { bits: mailbox.powBits, ...opts })),
+          powBits: mailbox.powBits
         },
         blindPeer: blind,
         push: pushSeams,

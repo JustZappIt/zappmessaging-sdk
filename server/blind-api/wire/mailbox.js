@@ -31,8 +31,10 @@
  * from the history listing's (`zapp-history:v1`).
  *
  * The server half is M7 (server/invite-mailbox.js). Proof of work plugs in
- * through `stamp(box, to)` (pow.js stampDeposit binds both, so one stamp buys
- * one deposit to one mailbox); the transport (mixFetch in the browser,
+ * through `stamp(box, to, { bits }?)` (pow.js stampDeposit binds both, so one
+ * stamp buys one deposit to one mailbox), and with `powBits` (pow-bits.js) a
+ * deposit refused for too few bits is stamped once more at the mailbox's
+ * bits (SR H5); the transport (mixFetch in the browser,
  * plan d) through `post`. A deposit is idempotent: the server names the
  * entry by a hash of the tag and the box, so a transport retry of the same
  * body (W7 sends up to three times) stores it once and answers with the same
@@ -159,15 +161,17 @@ class SealedMailbox {
    * @param {Object} o
    * @param {{publicKey: Buffer, secretKey: Buffer}} o.identity
    * @param {(path: string, body: Object) => Promise<Object>} o.post the transport
-   * @param {(box: Buffer, to: string) => Promise<Object>} [o.stamp] proof of work (M7, pow.js stampDeposit)
+   * @param {(box: Buffer, to: string, opts?: { bits: number }) => Promise<Object>} [o.stamp] proof of work (M7, pow.js stampDeposit)
+   * @param {{ send: Function }} [o.powBits] the mailbox's bits, kept across deposits (pow-bits.js PowBits)
    * @param {() => number} [o.now]
    */
-  constructor ({ identity, post, stamp = null, now = Date.now }) {
+  constructor ({ identity, post, stamp = null, powBits = null, now = Date.now }) {
     requireIdentity(identity)
     if (typeof post !== 'function') throw new Error('mailbox: a transport is required')
     this.identity = identity
     this.post = post
     this.stamp = stamp
+    this.powBits = powBits
     this.now = now
   }
 
@@ -175,8 +179,8 @@ class SealedMailbox {
     const box = sealEnvelope(this.identity, recipientHex, payload)
     const to = b4a.toString(mailboxRecipientTag(recipientHex), 'hex')
     const body = { v: VERSION, to, box: b4a.toString(box, 'base64') }
-    if (this.stamp) body.pow = await this.stamp(box, to)
-    await this.post(PATHS.PUT, body)
+    const attempt = async (opts) => this.post(PATHS.PUT, this.stamp ? { ...body, pow: await this.stamp(box, to, opts) } : body)
+    await (this.stamp && this.powBits ? this.powBits.send(attempt) : attempt())
     return true
   }
 

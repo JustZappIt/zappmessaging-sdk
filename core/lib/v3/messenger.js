@@ -10,7 +10,8 @@
  * (ack-queue.js); group-admin.js holds membership and the re-key.
  *
  * Seams: M8 `blindPeer` (blind-peer-client.js); M5 `store`, `kv`,
- * `createSwarm`, `mailbox.post`, `now`, `timers`; M9/M10b the `historyKeys`
+ * `createSwarm`, `mailbox.post`, `mailbox.stamp` (with `mailbox.powBits`,
+ * the bits it uses by itself), `now`, `timers`; M9/M10b the `historyKeys`
  * frame; P1 `push.issue`, `push.revoke`, `push.ping`, `push.valid`,
  * `push.flush`, `push.onGone`, `push.cancel` (push-client.js `seams()`);
  * `purgeCore`, `compact` for deleting a conversation (deletion.js);
@@ -30,6 +31,8 @@ const { PresenceView } = require('./presence-view')
 const { ConversationSession } = require('./session')
 const { CoreSync } = require('./core-sync')
 const { SealedMailbox } = require('./mailbox')
+const { DEPOSIT_BITS } = require('./pow')
+const { PowBits } = require('./pow-bits')
 const { PushCaps } = require('./push-caps')
 const { validateInvite, TYPES: INVITE, MAX_GROUP_MEMBERS } = require('./invites')
 const { TYPES: RECORD, newMessageId, normalizeBinding } = require('./records')
@@ -72,7 +75,7 @@ class Messenger extends EventEmitter {
     this.hooks = hooks
     this.acceptInvite = acceptInvite
     this.mailbox = mailbox && typeof mailbox.post === 'function'
-      ? new SealedMailbox({ identity, post: mailbox.post, stamp: mailbox.stamp, now })
+      ? new SealedMailbox({ identity, post: mailbox.post, stamp: mailbox.stamp, powBits: new PowBits(mailbox.powBits ?? DEPOSIT_BITS), now })
       : null
     this.deletion = new Deletion(this, {
       purgeCore: purgeCore || ((discoveryKey) => purgeStoredCore(store, discoveryKey)),

@@ -347,6 +347,29 @@ test('the browser entry exports the seams and the v3 module', () => {
   assert.equal(typeof browser.v3.OnlineSet, 'function')
 })
 
+test('the web seams carry the stamp bits: each server\'s own bits, and a raise reaches the default deposit stamp (SR H5)', async () => {
+  const web = createWebMessenger({
+    identity: hcrypto.keyPair(),
+    storage: { key: hcrypto.randomBytes(32), indexedDB: new IDBFactory(), locks: null },
+    relay: { links: () => { throw new Error('no relay in this test') } },
+    http: { request: async () => ({ status: 200, headers: [], body: new Uint8Array(b4a.from('{}')) }) },
+    blindPeer: { publicKey: hcrypto.randomBytes(32), stamp: async () => ({}), powBits: 5 },
+    mailbox: { powBits: 1 },
+    options: FAST
+  })
+  const m = await web.open()
+  try {
+    assert.equal(m.mailbox.powBits.base, 1)
+    assert.equal(m.blind._bits.base, 5)
+    const box = hcrypto.randomBytes(64)
+    const to = b4a.toString(hcrypto.randomBytes(32), 'hex')
+    assert.equal((await m.mailbox.stamp(box, to)).bits, 1)
+    assert.equal((await m.mailbox.stamp(box, to, { bits: 3 })).bits, 3)
+  } finally {
+    await web.close()
+  }
+})
+
 test('close() ends HTTP calls still waiting for their route (Nym down, no answer yet), so it never hangs', async () => {
   // W7 holds a hold or ack that may not go direct until Nym is back; this one never answers.
   const holds = []
